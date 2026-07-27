@@ -1,0 +1,631 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from openpaper.affiliations import enrich_affiliations
+from openpaper.dblp import (
+    fetch_year,
+    fetch_year_authors,
+    upsert_authors,
+    upsert_sqlite,
+)
+from openpaper.recovery import recover_missing_abstracts
+from openpaper.search import ensure_search_schema
+from openpaper.settings import (
+    JOB_TYPES,
+    SettingsError,
+    ensure_system_schema,
+    get_active_sources,
+    get_system_settings,
+    request_job,
+)
+
+
+class SchedulerError(RuntimeError):
+    """Raised when an automated OpenPaper job cannot run safely."""
+
+
+def run_worker(
+    database_path: Path,
+    config_path: Path,
+    *,
+    env_path: Path = Path(".env"),
+    data_directory: Path = Path("data"),
+    poll_seconds: int = 30,
+    once: bool = False,
+) -> None:
+    if poll_seconds < 1:
+        raise SchedulerError("poll_seconds must be positive")
+    ensure_system_schema(database_path, config_path)
+    _load_secret_files()
+    owner = f"{os.getpid()}-{uuid.uuid4()}"
+    while True:
+        request = _claim_pending_request(database_path)
+        if request is not None:
+            try:
+                _execute_job(
+                    database_path,
+                    config_path,
+                    job_type=request["job_type"],
+                    trigger_type="manual",
+                    env_path=env_path,
+                    data_directory=data_directory,
+                    owner=owner,
+                    request_id=request["request_id"],
+                )
+            except SchedulerError as exc:
+                if "another OpenPaper update job" in str(exc):
+                    _reset_claim(database_path, request["request_id"])
+                print(f"worker job error: {exc}", file=sys.stderr, flush=True)
+            except Exception as exc:
+                print(f"worker job error: {exc}", file=sys.stderr, flush=True)
+        else:
+            job_type = _next_due_job(database_path, config_path)
+            if job_type is not None:
+                try:
+                    _execute_job(
+                        database_path,
+                        config_path,
+                        job_type=job_type,
+                        trigger_type="scheduled",
+                        env_path=env_path,
+                        data_directory=data_directory,
+                        owner=owner,
+                    )
+                except Exception as exc:
+                    print(
+                        f"worker job error: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        if once:
+            return
+        time.sleep(poll_seconds)
+
+
+def run_job_once(
+    database_path: Path,
+    config_path: Path,
+    *,
+    job_type: str,
+    env_path: Path = Path(".env"),
+    data_directory: Path = Path("data"),
+) -> dict[str, Any]:
+    ensure_system_schema(database_path, config_path)
+    _load_secret_files()
+    return _execute_job(
+        database_path,
+        config_path,
+        job_type=job_type,
+        trigger_type="cli",
+        env_path=env_path,
+        data_directory=data_directory,
+        owner=f"{os.getpid()}-{uuid.uuid4()}",
+    )
+
+
+def run_metadata_sync(
+    database_path: Path,
+    config_path: Path,
+    *,
+    data_directory: Path,
+) -> dict[str, Any]:
+    settings_payload = get_system_settings(database_path, config_path)
+    settings = settings_payload["settings"]
+    sources = get_active_sources(database_path, config_path)
+    if not sources:
+        raise SchedulerError("no publication sources are enabled")
+    years = _metadata_years(
+        database_path,
+        sources=[source.acronym for source in sources],
+        from_year=settings["data_start_year"],
+        to_year=settings["effective_end_year"],
+    )
+    backup = backup_database(
+        database_path,
+        data_directory / "backups",
+    )
+    total_fetched = 0
+    new_keys: list[str] = []
+    updated_by_year: dict[str, dict[str, int]] = {}
+    for year in years:
+        records = fetch_year(sources, year)
+        existing = _existing_keys(
+            database_path,
+            [record["dblp_key"] for record in records],
+        )
+        year_new_keys = [
+            record["dblp_key"]
+            for record in records
+            if record["dblp_key"] not in existing
+        ]
+        upsert_sqlite(database_path, records)
+        if year_new_keys:
+            authors = fetch_year_authors(sources, year)
+            upsert_authors(
+                database_path,
+                {
+                    key: value
+                    for key, value in authors.items()
+                    if key in set(year_new_keys)
+                },
+            )
+        total_fetched += len(records)
+        new_keys.extend(year_new_keys)
+        updated_by_year[str(year)] = {
+            "fetched": len(records),
+            "new": len(year_new_keys),
+        }
+    search_report = ensure_search_schema(database_path)
+    abstract_request = None
+    if new_keys and settings["auto_abstracts"]:
+        abstract_request = request_job(database_path, "abstract_retry")
+    return {
+        "years": years,
+        "sources": [source.acronym for source in sources],
+        "fetched": total_fetched,
+        "new_papers": len(new_keys),
+        "new_keys": new_keys,
+        "by_year": updated_by_year,
+        "search_index": search_report,
+        "backup": backup.as_posix(),
+        "abstract_request": abstract_request,
+    }
+
+
+def run_abstract_retry(
+    database_path: Path,
+    config_path: Path,
+    *,
+    env_path: Path,
+    data_directory: Path,
+) -> dict[str, Any]:
+    settings = get_system_settings(
+        database_path,
+        config_path,
+    )["settings"]
+    return recover_missing_abstracts(
+        database_path,
+        from_year=settings["data_start_year"],
+        to_year=settings["effective_end_year"],
+        min_retry_days=settings["abstract_retry_days"],
+        env_path=env_path,
+        report_path=(
+            data_directory
+            / "papers"
+            / "missing_abstract_retry.summary.json"
+        ),
+    )
+
+
+def run_affiliation_sync(
+    database_path: Path,
+    config_path: Path,
+    *,
+    env_path: Path,
+    data_directory: Path,
+) -> dict[str, Any]:
+    settings = get_system_settings(
+        database_path,
+        config_path,
+    )["settings"]
+    return enrich_affiliations(
+        database_path,
+        from_year=settings["data_start_year"],
+        to_year=settings["effective_end_year"],
+        env_path=env_path,
+        workers=4,
+        report_path=(
+            data_directory
+            / "papers"
+            / "affiliations.summary.json"
+        ),
+    )
+
+
+def backup_database(
+    database_path: Path,
+    backup_directory: Path,
+    *,
+    keep: int = 7,
+) -> Path:
+    if keep < 1:
+        raise SchedulerError("at least one database backup must be kept")
+    backup_directory.mkdir(parents=True, exist_ok=True)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    destination = backup_directory / f"openpaper-{timestamp}.sqlite3"
+    source = sqlite3.connect(database_path, timeout=30)
+    target = sqlite3.connect(destination)
+    try:
+        source.backup(target)
+    finally:
+        target.close()
+        source.close()
+    backups = sorted(
+        backup_directory.glob("openpaper-*.sqlite3"),
+        key=lambda path: path.name,
+        reverse=True,
+    )
+    for expired in backups[keep:]:
+        expired.unlink(missing_ok=True)
+    return destination
+
+
+def _execute_job(
+    database_path: Path,
+    config_path: Path,
+    *,
+    job_type: str,
+    trigger_type: str,
+    env_path: Path,
+    data_directory: Path,
+    owner: str,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    if job_type not in JOB_TYPES:
+        raise SchedulerError(f"unsupported job type: {job_type}")
+    if not _acquire_lock(database_path, owner):
+        raise SchedulerError("another OpenPaper update job is running")
+    run_id = str(uuid.uuid4())
+    started_at = _now()
+    connection = sqlite3.connect(database_path, timeout=30)
+    try:
+        with connection:
+            connection.execute(
+                """
+                INSERT INTO job_runs (
+                    run_id, job_type, trigger_type, status, started_at
+                ) VALUES (?, ?, ?, 'running', ?)
+                """,
+                (run_id, job_type, trigger_type, started_at),
+            )
+            if request_id:
+                connection.execute(
+                    """
+                    UPDATE job_requests
+                    SET status = 'running', started_at = ?, run_id = ?
+                    WHERE request_id = ?
+                    """,
+                    (started_at, run_id, request_id),
+                )
+    finally:
+        connection.close()
+    try:
+        if job_type == "metadata_sync":
+            summary = run_metadata_sync(
+                database_path,
+                config_path,
+                data_directory=data_directory,
+            )
+        elif job_type == "abstract_retry":
+            summary = run_abstract_retry(
+                database_path,
+                config_path,
+                env_path=env_path,
+                data_directory=data_directory,
+            )
+        else:
+            summary = run_affiliation_sync(
+                database_path,
+                config_path,
+                env_path=env_path,
+                data_directory=data_directory,
+            )
+        _finish_job(
+            database_path,
+            run_id=run_id,
+            request_id=request_id,
+            status="completed",
+            summary=summary,
+        )
+        return {
+            "run_id": run_id,
+            "job_type": job_type,
+            "status": "completed",
+            "summary": summary,
+        }
+    except Exception as exc:
+        _finish_job(
+            database_path,
+            run_id=run_id,
+            request_id=request_id,
+            status="failed",
+            error=str(exc),
+        )
+        raise
+    finally:
+        _release_lock(database_path, owner)
+
+
+def _next_due_job(
+    database_path: Path,
+    config_path: Path,
+) -> str | None:
+    settings = get_system_settings(
+        database_path,
+        config_path,
+    )["settings"]
+    try:
+        local_now = datetime.now(ZoneInfo(settings["timezone"]))
+    except ZoneInfoNotFoundError as exc:
+        raise SettingsError(
+            f"unknown timezone: {settings['timezone']}"
+        ) from exc
+    jobs = (
+        (
+            "metadata_sync",
+            settings["auto_metadata"],
+            settings["metadata_interval_hours"],
+        ),
+        (
+            "abstract_retry",
+            settings["auto_abstracts"],
+            settings["abstract_interval_hours"],
+        ),
+        (
+            "affiliation_sync",
+            settings["auto_affiliations"],
+            settings["affiliation_interval_hours"],
+        ),
+    )
+    for job_type, enabled, interval_hours in jobs:
+        if enabled and _job_is_due(
+            database_path,
+            job_type=job_type,
+            interval_hours=interval_hours,
+            local_now=local_now,
+            update_hour=settings["update_hour"],
+        ):
+            return job_type
+    return None
+
+
+def _job_is_due(
+    database_path: Path,
+    *,
+    job_type: str,
+    interval_hours: int,
+    local_now: datetime,
+    update_hour: int,
+) -> bool:
+    if local_now.hour < update_hour:
+        return False
+    connection = sqlite3.connect(database_path)
+    try:
+        row = connection.execute(
+            """
+            SELECT completed_at, status
+            FROM job_runs
+            WHERE job_type = ? AND completed_at IS NOT NULL
+            ORDER BY completed_at DESC
+            LIMIT 1
+            """,
+            (job_type,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if row is None:
+        return True
+    last_run = datetime.fromisoformat(row[0])
+    effective_interval = (
+        min(interval_hours, 6)
+        if row[1] == "failed"
+        else interval_hours
+    )
+    return datetime.now(timezone.utc) - last_run >= timedelta(
+        hours=effective_interval
+    )
+
+
+def _metadata_years(
+    database_path: Path,
+    *,
+    sources: list[str],
+    from_year: int,
+    to_year: int,
+) -> list[int]:
+    years = {
+        year
+        for year in (to_year - 1, to_year)
+        if from_year <= year <= to_year
+    }
+    connection = sqlite3.connect(database_path)
+    try:
+        for year in range(from_year, to_year + 1):
+            for source in sources:
+                exists = connection.execute(
+                    """
+                    SELECT 1
+                    FROM papers
+                    WHERE venue = ? AND year = ?
+                    LIMIT 1
+                    """,
+                    (source, year),
+                ).fetchone()
+                if exists is None:
+                    years.add(year)
+                    break
+    finally:
+        connection.close()
+    return sorted(years)
+
+
+def _existing_keys(
+    database_path: Path,
+    keys: list[str],
+) -> set[str]:
+    if not keys:
+        return set()
+    connection = sqlite3.connect(database_path)
+    try:
+        result: set[str] = set()
+        for start in range(0, len(keys), 800):
+            batch = keys[start : start + 800]
+            placeholders = ",".join("?" for _ in batch)
+            result.update(
+                row[0]
+                for row in connection.execute(
+                    f"""
+                    SELECT dblp_key
+                    FROM papers
+                    WHERE dblp_key IN ({placeholders})
+                    """,
+                    batch,
+                )
+            )
+        return result
+    finally:
+        connection.close()
+
+
+def _claim_pending_request(
+    database_path: Path,
+) -> dict[str, str] | None:
+    connection = sqlite3.connect(database_path, timeout=30)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            """
+            SELECT request_id, job_type
+            FROM job_requests
+            WHERE status = 'pending'
+            ORDER BY requested_at
+            LIMIT 1
+            """
+        ).fetchone()
+        if row is None:
+            connection.commit()
+            return None
+        connection.execute(
+            """
+            UPDATE job_requests
+            SET status = 'claimed'
+            WHERE request_id = ? AND status = 'pending'
+            """,
+            (row["request_id"],),
+        )
+        connection.commit()
+        return dict(row)
+    finally:
+        connection.close()
+
+
+def _reset_claim(database_path: Path, request_id: str) -> None:
+    connection = sqlite3.connect(database_path, timeout=30)
+    try:
+        with connection:
+            connection.execute(
+                """
+                UPDATE job_requests
+                SET status = 'pending'
+                WHERE request_id = ? AND status = 'claimed'
+                """,
+                (request_id,),
+            )
+    finally:
+        connection.close()
+
+
+def _acquire_lock(database_path: Path, owner: str) -> bool:
+    connection = sqlite3.connect(database_path, timeout=30)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT owner, heartbeat_at FROM scheduler_lock WHERE lock_id = 1"
+        ).fetchone()
+        if row is not None:
+            heartbeat = datetime.fromisoformat(row[1])
+            if datetime.now(timezone.utc) - heartbeat < timedelta(hours=6):
+                connection.rollback()
+                return False
+            connection.execute(
+                "DELETE FROM scheduler_lock WHERE lock_id = 1"
+            )
+        now = _now()
+        connection.execute(
+            """
+            INSERT INTO scheduler_lock (
+                lock_id, owner, acquired_at, heartbeat_at
+            ) VALUES (1, ?, ?, ?)
+            """,
+            (owner, now, now),
+        )
+        connection.commit()
+        return True
+    finally:
+        connection.close()
+
+
+def _release_lock(database_path: Path, owner: str) -> None:
+    connection = sqlite3.connect(database_path, timeout=30)
+    try:
+        with connection:
+            connection.execute(
+                "DELETE FROM scheduler_lock WHERE lock_id = 1 AND owner = ?",
+                (owner,),
+            )
+    finally:
+        connection.close()
+
+
+def _finish_job(
+    database_path: Path,
+    *,
+    run_id: str,
+    request_id: str | None,
+    status: str,
+    summary: dict[str, Any] | None = None,
+    error: str | None = None,
+) -> None:
+    completed_at = _now()
+    serialized = (
+        json.dumps(summary, ensure_ascii=False)
+        if summary is not None
+        else None
+    )
+    connection = sqlite3.connect(database_path, timeout=30)
+    try:
+        with connection:
+            connection.execute(
+                """
+                UPDATE job_runs
+                SET status = ?, completed_at = ?,
+                    summary_json = ?, error = ?
+                WHERE run_id = ?
+                """,
+                (status, completed_at, serialized, error, run_id),
+            )
+            if request_id:
+                connection.execute(
+                    """
+                    UPDATE job_requests
+                    SET status = ?, completed_at = ?, error = ?
+                    WHERE request_id = ?
+                    """,
+                    (status, completed_at, error, request_id),
+                )
+    finally:
+        connection.close()
+
+
+def _load_secret_files() -> None:
+    for name in ("S2_API_KEY", "OPENALEX_API_KEY"):
+        path_value = os.environ.get(f"{name}_FILE", "").strip()
+        if path_value and not os.environ.get(name):
+            os.environ[name] = Path(path_value).read_text(
+                encoding="utf-8"
+            ).strip()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()

@@ -1,0 +1,13 @@
+.git
+.gitignore
+.pytest_cache
+__pycache__
+*.py[cod]
+.env
+.env.*
+data
+secrets
+tests
+frontend/dist
+frontend/node_modules
+frontend/*.tsbuildinfo

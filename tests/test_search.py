@@ -1,0 +1,794 @@
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from openpaper.affiliations import (
+    apply_openalex_affiliation_batch,
+    ensure_affiliation_schema,
+    match_authors,
+    normalize_person_name,
+)
+from openpaper.search import (
+    SearchError,
+    build_fts_query,
+    build_keyword_fts_query,
+    ensure_search_schema,
+    get_random_paper,
+    get_search_facets,
+    search_papers,
+)
+from openpaper.settings import (
+    get_daily_update_digest,
+    get_job_status,
+    get_system_settings,
+    request_job,
+    update_system_settings,
+)
+from openpaper.web import create_app
+
+
+def _create_database(path: Path) -> None:
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        """
+        CREATE TABLE papers (
+            dblp_key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            venue TEXT NOT NULL,
+            venue_name TEXT NOT NULL,
+            area TEXT NOT NULL,
+            tier TEXT NOT NULL,
+            year INTEGER NOT NULL,
+            publication_year INTEGER NOT NULL,
+            event_year INTEGER,
+            doi TEXT,
+            dblp_url TEXT NOT NULL,
+            toc_url TEXT,
+            document_url TEXT,
+            abstract TEXT,
+            abstract_source TEXT,
+            metadata_source TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            abstract_status TEXT NOT NULL DEFAULT 'pending',
+            abstract_source_url TEXT,
+            source_paper_id TEXT,
+            match_method TEXT,
+            match_confidence REAL,
+            abstract_fetched_at TEXT,
+            last_error TEXT,
+            authors_json TEXT,
+            author_names TEXT,
+            doi_source TEXT,
+            pdf_url TEXT,
+            track TEXT,
+            is_in_scope INTEGER NOT NULL DEFAULT 1,
+            scope_reason TEXT NOT NULL DEFAULT 'main_proceedings'
+        );
+        """
+    )
+    papers = [
+        (
+            "conf/ccs/Example24",
+            "Trusted Execution for Secure Machine Learning.",
+            "CCS",
+            "ACM Conference on Computer and Communications Security",
+            "security",
+            2024,
+            "Alice Smith, Bob Li",
+            "A trusted execution environment protects model inference.",
+            1,
+        ),
+        (
+            "conf/icml/Example23",
+            "Efficient Representation Learning.",
+            "ICML",
+            "International Conference on Machine Learning",
+            "ai",
+            2023,
+            "Carla Jones",
+            "We study efficient neural representations.",
+            1,
+        ),
+        (
+            "conf/ccs/Workshop24",
+            "Workshop Front Matter.",
+            "CCS",
+            "ACM Conference on Computer and Communications Security",
+            "security",
+            2024,
+            "Editor Person",
+            "Trusted execution workshop notes.",
+            0,
+        ),
+    ]
+    for (
+        key,
+        title,
+        venue,
+        venue_name,
+        area,
+        year,
+        author_names,
+        abstract,
+        is_in_scope,
+    ) in papers:
+        authors = [
+            {"position": index + 1, "name": name}
+            for index, name in enumerate(author_names.split(", "))
+        ]
+        connection.execute(
+            """
+            INSERT INTO papers (
+                dblp_key, title, venue, venue_name, area, tier,
+                year, publication_year, doi, dblp_url,
+                document_url, abstract, abstract_source,
+                metadata_source, updated_at, abstract_status,
+                abstract_source_url, authors_json, author_names,
+                pdf_url, is_in_scope, scope_reason
+            ) VALUES (
+                ?, ?, ?, ?, ?, 'top', ?, ?, NULL, ?,
+                NULL, ?, 'test', 'dblp', '2026-01-01T00:00:00Z',
+                'found', NULL, ?, ?, NULL, ?, ?
+            )
+            """,
+            (
+                key,
+                title,
+                venue,
+                venue_name,
+                area,
+                year,
+                year,
+                f"https://dblp.org/rec/{key}",
+                abstract,
+                json.dumps(authors),
+                author_names,
+                is_in_scope,
+                (
+                    "main_proceedings"
+                    if is_in_scope
+                    else "associated_proceedings"
+                ),
+            ),
+        )
+    connection.commit()
+    connection.close()
+
+
+def _populate_author_tables(path: Path) -> None:
+    connection = sqlite3.connect(path)
+    with connection:
+        ensure_affiliation_schema(connection)
+        rows = connection.execute(
+            "SELECT dblp_key, authors_json FROM papers"
+        ).fetchall()
+        for dblp_key, authors_json in rows:
+            for author in json.loads(authors_json):
+                pid = (
+                    author.get("dblp_pid")
+                    or f"test/{dblp_key}/{author['position']}"
+                )
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO authors (
+                        dblp_pid, name, orcid
+                    ) VALUES (?, ?, NULL)
+                    """,
+                    (pid, author["name"]),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO paper_authors (
+                        dblp_key, position, dblp_pid, name, orcid
+                    ) VALUES (?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        dblp_key,
+                        author["position"],
+                        pid,
+                        author["name"],
+                    ),
+                )
+    connection.close()
+
+
+def test_build_fts_query_is_safe_and_prefix_matched() -> None:
+    assert build_fts_query('  TEE / "hard-ware"  ') == (
+        '"TEE"* AND "hard-ware"*'
+    )
+    assert build_fts_query("   ") == ""
+    assert build_keyword_fts_query("secure TEE") == (
+        '{title abstract} : ("secure"* AND "TEE"*)'
+    )
+
+
+def test_search_papers_uses_text_year_and_venue_filters(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    summary = ensure_search_schema(database)
+
+    assert summary["indexed_papers"] == 2
+    result = search_papers(
+        database,
+        query="trusted execution",
+        year=2024,
+        venues=["ccs"],
+    )
+
+    assert result["total"] == 1
+    assert result["items"][0]["dblp_key"] == "conf/ccs/Example24"
+    assert result["items"][0]["authors"][0]["name"] == "Alice Smith"
+    assert "\u0001" in result["items"][0]["title_snippet"]
+    assert result["items"][0]["abstract"] is not None
+
+
+def test_source_filter_preserves_spaces_and_matches_case_insensitively(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            UPDATE papers
+            SET venue = ?,
+                venue_name = ?
+            WHERE dblp_key = ?
+            """,
+            (
+                "USENIX Security",
+                "USENIX Security Symposium",
+                "conf/ccs/Example24",
+            ),
+        )
+    connection.close()
+    ensure_search_schema(database)
+
+    exact = search_papers(
+        database,
+        venues=["USENIX Security"],
+    )
+    lowercase = search_papers(
+        database,
+        venues=["usenix security"],
+    )
+
+    assert exact["total"] == 1
+    assert exact["items"][0]["venue"] == "USENIX Security"
+    assert exact["venues"] == ["USENIX Security"]
+    assert lowercase["total"] == 1
+
+
+def test_keyword_search_excludes_authors_and_out_of_scope_papers(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+
+    author_result = search_papers(database, query="Smith")
+    workshop_result = search_papers(database, query="workshop")
+
+    assert author_result["total"] == 0
+    assert workshop_result["total"] == 0
+
+
+def test_author_search_is_suffix_aware_and_matches_one_author(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            UPDATE papers
+            SET author_names = ?,
+                authors_json = ?
+            WHERE dblp_key = 'conf/ccs/Example24'
+            """,
+            (
+                "Tong Sun 0001, Bob Li",
+                json.dumps(
+                    [
+                        {"position": 1, "name": "Tong Sun 0001"},
+                        {"position": 2, "name": "Bob Li"},
+                    ]
+                ),
+            ),
+        )
+        connection.execute(
+            """
+            UPDATE papers
+            SET author_names = ?,
+                authors_json = ?
+            WHERE dblp_key = 'conf/icml/Example23'
+            """,
+            (
+                "Tong Sun 0006",
+                json.dumps(
+                    [{"position": 1, "name": "Tong Sun 0006"}]
+                ),
+            ),
+        )
+    connection.close()
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+
+    base_result = search_papers(
+        database,
+        query="  Tong   Sun  ",
+        mode="author",
+    )
+    numbered_result = search_papers(
+        database,
+        query="Tong Sun 0006",
+        mode="author",
+    )
+    partial_result = search_papers(
+        database,
+        query="Sun",
+        mode="author",
+    )
+    multiple_authors_result = search_papers(
+        database,
+        query="Tong Sun, Bob Li",
+        mode="author",
+    )
+
+    assert base_result["mode"] == "author"
+    assert base_result["total"] == 2
+    assert {
+        author["name"]
+        for item in base_result["items"]
+        for author in item["matched_authors"]
+    } == {"Tong Sun 0001", "Tong Sun 0006"}
+    assert numbered_result["total"] == 1
+    assert numbered_result["items"][0]["dblp_key"] == (
+        "conf/icml/Example23"
+    )
+    assert numbered_result["items"][0]["matched_authors"][0]["name"] == (
+        "Tong Sun 0006"
+    )
+    assert partial_result["total"] == 0
+    assert multiple_authors_result["total"] == 0
+
+
+def test_author_search_requires_author_metadata(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+
+    with pytest.raises(SearchError, match="author metadata is missing"):
+        search_papers(database, query="Alice Smith", mode="author")
+
+
+def test_filter_only_search_and_facets(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+
+    result = search_papers(database, year=2023)
+    facets = get_search_facets(database)
+
+    assert result["total"] == 1
+    assert result["items"][0]["venue"] == "ICML"
+    assert facets["years"] == [2024, 2023]
+    assert facets["total_papers"] == 2
+    assert [venue["id"] for venue in facets["venues"]] == ["ICML", "CCS"]
+    assert all(
+        venue["publication_type"] == "conference"
+        for venue in facets["venues"]
+    )
+    assert facets["with_abstract"] == 2
+    connection = sqlite3.connect(database)
+    try:
+        facet_index = [
+            row[2]
+            for row in connection.execute(
+                "PRAGMA index_info(idx_papers_facets)"
+            )
+        ]
+        random_index = [
+            row[2]
+            for row in connection.execute(
+                "PRAGMA index_info(idx_papers_random_candidates)"
+            )
+        ]
+    finally:
+        connection.close()
+    assert facet_index == [
+        "is_in_scope",
+        "year",
+        "venue",
+        "area",
+        "venue_name",
+        "abstract_status",
+    ]
+    assert random_index == [
+        "is_in_scope",
+        "abstract_status",
+        "year",
+        "venue",
+    ]
+
+
+def test_random_paper_has_abstract_and_respects_settings(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+    config = Path("config/venues.json")
+    settings = get_system_settings(database, config)
+
+    update_system_settings(
+        database,
+        config,
+        {
+            "revision": settings["settings"]["revision"],
+            "data_start_year": 2024,
+            "data_end_mode": "fixed",
+            "data_end_year": 2024,
+            "enabled_sources": ["CCS"],
+        },
+    )
+    random_paper = get_random_paper(database)
+    facets = get_search_facets(database)
+
+    assert random_paper is not None
+    assert random_paper["dblp_key"] == "conf/ccs/Example24"
+    assert random_paper["abstract"]
+    assert facets["years"] == [2024]
+    assert [venue["id"] for venue in facets["venues"]] == ["CCS"]
+
+
+def test_settings_canonicalize_mixed_case_source_ids(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+
+    updated = update_system_settings(
+        database,
+        config,
+        {
+            "revision": current["settings"]["revision"],
+            "enabled_sources": [
+                "usenix security",
+                "NEURIPS",
+            ],
+        },
+    )
+
+    enabled = {
+        source["id"]
+        for source in updated["sources"]
+        if source["enabled"]
+    }
+    assert enabled == {"USENIX Security", "NeurIPS"}
+
+
+def test_job_requests_are_deduplicated(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    get_system_settings(database, Path("config/venues.json"))
+
+    first = request_job(database, "abstract_retry")
+    second = request_job(database, "abstract_retry")
+    status = get_job_status(database)
+
+    assert first["status"] == "pending"
+    assert second["status"] == "already_queued"
+    assert len(status["pending"]) == 1
+
+
+def test_daily_update_digest_uses_today_job_results(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    get_system_settings(database, config)
+    now = datetime(2026, 7, 27, 2, 0, tzinfo=timezone.utc)
+
+    initial = get_daily_update_digest(
+        database,
+        config,
+        now=now,
+    )
+    assert initial["date"] == "2026-07-27"
+    assert [item["state"] for item in initial["items"]] == [
+        "not_run",
+        "not_run",
+        "not_run",
+    ]
+
+    connection = sqlite3.connect(database)
+    connection.executemany(
+        """
+        INSERT INTO job_runs (
+            run_id, job_type, trigger_type, status, started_at,
+            completed_at, summary_json
+        ) VALUES (?, ?, 'scheduled', ?, ?, ?, ?)
+        """,
+        [
+            (
+                "metadata-today",
+                "metadata_sync",
+                "completed",
+                "2026-07-27T00:00:00+00:00",
+                "2026-07-27T00:10:00+00:00",
+                json.dumps({"new_papers": 3}),
+            ),
+            (
+                "abstract-today",
+                "abstract_retry",
+                "completed",
+                "2026-07-27T00:15:00+00:00",
+                "2026-07-27T00:20:00+00:00",
+                json.dumps({"recovered": 0}),
+            ),
+            (
+                "affiliation-running",
+                "affiliation_sync",
+                "running",
+                "2026-07-27T00:25:00+00:00",
+                None,
+                None,
+            ),
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+    digest = get_daily_update_digest(database, config, now=now)
+    items = {item["job_type"]: item for item in digest["items"]}
+
+    assert items["metadata_sync"]["state"] == "new"
+    assert items["metadata_sync"]["new_count"] == 3
+    assert items["metadata_sync"]["has_new"] is True
+    assert items["abstract_retry"]["state"] == "none"
+    assert items["abstract_retry"]["new_count"] == 0
+    assert items["abstract_retry"]["has_new"] is False
+    assert items["affiliation_sync"]["state"] == "running"
+    assert items["affiliation_sync"]["has_new"] is None
+
+    connection = sqlite3.connect(database)
+    connection.execute(
+        """
+        UPDATE job_runs
+        SET status = 'completed',
+            completed_at = ?,
+            summary_json = ?
+        WHERE run_id = 'affiliation-running'
+        """,
+        (
+            "2026-07-27T00:30:00+00:00",
+            json.dumps({"results": {"found": 1, "partial": 2}}),
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    completed = get_daily_update_digest(database, config, now=now)
+    affiliation = {
+        item["job_type"]: item for item in completed["items"]
+    }["affiliation_sync"]
+    assert affiliation["state"] == "new"
+    assert affiliation["new_count"] == 3
+    assert affiliation["has_new"] is True
+
+
+def test_search_index_update_trigger(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    connection = sqlite3.connect(database)
+    connection.execute(
+        """
+        UPDATE papers
+        SET abstract = 'A confidential computing paper about enclaves.'
+        WHERE dblp_key = 'conf/icml/Example23'
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    result = search_papers(database, query="confidential enclaves")
+    assert result["total"] == 1
+    assert result["items"][0]["venue"] == "ICML"
+
+
+def test_search_requires_existing_index(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+
+    with pytest.raises(SearchError, match="search index is missing"):
+        search_papers(database, query="trusted")
+
+
+def test_local_web_api(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+    client = TestClient(
+        create_app(
+            database_path=database,
+            frontend_path=tmp_path / "frontend",
+        )
+    )
+
+    health = client.get("/api/health")
+    results = client.get(
+        "/api/search",
+        params=[
+            ("q", "trusted execution"),
+            ("year", "2024"),
+            ("venue", "CCS"),
+        ],
+    )
+    author_results = client.get(
+        "/api/search",
+        params={"q": "Alice Smith", "mode": "author"},
+    )
+    paper = client.get("/api/papers/conf/ccs/Example24")
+    random_paper = client.get("/api/papers/random")
+    settings = client.get("/api/settings")
+    daily_update = client.get("/api/daily-update")
+    queued = client.post("/api/jobs/abstract_retry")
+
+    assert health.json() == {"status": "ok"}
+    assert results.status_code == 200
+    assert results.json()["total"] == 1
+    assert author_results.status_code == 200
+    assert author_results.json()["mode"] == "author"
+    assert author_results.json()["total"] == 1
+    assert paper.status_code == 200
+    assert paper.json()["title"].startswith("Trusted Execution")
+    assert random_paper.status_code == 200
+    assert random_paper.headers["cache-control"] == "no-store"
+    assert settings.status_code == 200
+    assert settings.json()["settings"]["data_start_year"] == 2020
+    assert daily_update.status_code == 200
+    assert daily_update.headers["cache-control"] == "no-store"
+    assert [item["label"] for item in daily_update.json()["items"]] == [
+        "检查新论文",
+        "重试缺失摘要",
+        "补全作者机构",
+    ]
+    assert queued.status_code == 200
+    assert queued.json()["status"] == "pending"
+
+
+def test_affiliation_author_matching_preserves_dblp_suffix() -> None:
+    assert normalize_person_name("Jiajun Wu 0001") == "jiajun wu"
+    matches = match_authors(
+        [
+            {"position": 1, "name": "Jiajun Wu 0001"},
+            {"position": 2, "name": "Alice B. Smith"},
+        ],
+        [
+            {
+                "raw_author_name": "Jiajun Wu",
+                "author": {"display_name": "Jiajun Wu"},
+            },
+            {
+                "raw_author_name": "Alice Smith",
+                "author": {"display_name": "Alice Smith"},
+            },
+        ],
+    )
+
+    assert matches[0][:2] == (0, 1.0)
+    assert matches[1][0] == 1
+    assert matches[1][1] >= 0.8
+
+
+def test_affiliations_are_returned_per_author(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    paper = {
+        "dblp_key": "conf/ccs/Example24",
+        "doi": "10.1234/example",
+        "title": "Trusted Execution for Secure Machine Learning.",
+        "year": 2024,
+        "venue": "CCS",
+        "authors_json": json.dumps(
+            [
+                {"position": 1, "name": "Alice Smith"},
+                {"position": 2, "name": "Bob Li"},
+            ]
+        ),
+    }
+    work = {
+        "id": "https://openalex.org/W123",
+        "doi": "https://doi.org/10.1234/example",
+        "title": "Trusted Execution for Secure Machine Learning",
+        "publication_year": 2024,
+        "authorships": [
+            {
+                "raw_author_name": "Alice Smith",
+                "author": {"display_name": "Alice Smith"},
+                "institutions": [
+                    {
+                        "id": "https://openalex.org/I1",
+                        "display_name": "Stanford University",
+                        "ror": "https://ror.org/00f54p054",
+                        "country_code": "US",
+                        "type": "education",
+                    }
+                ],
+                "raw_affiliation_strings": [
+                    "Department of Computer Science, Stanford University"
+                ],
+            },
+            {
+                "raw_author_name": "Bob Li",
+                "author": {"display_name": "Bob Li"},
+                "institutions": [
+                    {
+                        "id": "https://openalex.org/I2",
+                        "display_name": "MIT",
+                        "ror": "https://ror.org/042nb2s44",
+                        "country_code": "US",
+                        "type": "education",
+                    }
+                ],
+                "raw_affiliation_strings": ["MIT CSAIL"],
+            },
+        ],
+    }
+
+    report = apply_openalex_affiliation_batch(
+        database,
+        [paper],
+        {"10.1234/example": work},
+    )
+    ensure_search_schema(database)
+    result = search_papers(database, query="trusted execution")
+    item = result["items"][0]
+
+    assert report["found"] == 1
+    assert report["affiliations_stored"] == 2
+    assert item["affiliation_status"] == "found"
+    assert [value["display_name"] for value in item["institutions"]] == [
+        "Stanford University",
+        "MIT",
+    ]
+    assert item["authors"][0]["name"] == "Alice Smith"
+    assert item["authors"][0]["affiliations"][0]["ordinal"] == 1
+    assert item["authors"][1]["affiliations"][0]["ordinal"] == 2
+
+    work["authorships"][1]["institutions"] = []
+    work["authorships"][1]["raw_affiliation_strings"] = []
+    partial_report = apply_openalex_affiliation_batch(
+        database,
+        [paper],
+        {"10.1234/example": work},
+    )
+    partial_item = search_papers(
+        database,
+        query="trusted execution",
+    )["items"][0]
+
+    assert partial_report["partial"] == 1
+    assert partial_item["affiliation_status"] == "partial"
+    assert len(partial_item["institutions"]) == 1
+    assert partial_item["authors"][0]["affiliations"][0]["ordinal"] == 1
+    assert partial_item["authors"][1]["affiliations"] == []

@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "venues": [
+    {
+      "acronym": "NeurIPS",
+      "name": "Conference on Neural Information Processing Systems",
+      "area": "ai",
+      "tier": "core",
+      "dblp_slug": "nips",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/nips/neurips{year}",
+        "https://dblp.org/db/conf/nips/neurips{year}db"
+      ]
+    },
+    {
+      "acronym": "ICML",
+      "name": "International Conference on Machine Learning",
+      "area": "ai",
+      "tier": "core",
+      "dblp_slug": "icml",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/icml/icml{year}"
+      ]
+    },
+    {
+      "acronym": "ICLR",
+      "name": "International Conference on Learning Representations",
+      "area": "ai",
+      "tier": "core",
+      "dblp_slug": "iclr",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/iclr/iclr{year}"
+      ]
+    },
+    {
+      "acronym": "AAAI",
+      "name": "AAAI Conference on Artificial Intelligence",
+      "area": "ai",
+      "tier": "extended",
+      "dblp_slug": "aaai",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/aaai/aaai{year}"
+      ]
+    },
+    {
+      "acronym": "S&P",
+      "name": "IEEE Symposium on Security and Privacy",
+      "area": "security",
+      "tier": "core",
+      "dblp_slug": "sp",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/sp/sp{year}"
+      ]
+    },
+    {
+      "acronym": "CCS",
+      "name": "ACM Conference on Computer and Communications Security",
+      "area": "security",
+      "tier": "core",
+      "dblp_slug": "ccs",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/ccs/ccs{year}"
+      ]
+    },
+    {
+      "acronym": "USENIX Security",
+      "name": "USENIX Security Symposium",
+      "area": "security",
+      "tier": "core",
+      "dblp_slug": "uss",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/uss/uss{year}"
+      ]
+    },
+    {
+      "acronym": "NDSS",
+      "name": "Network and Distributed System Security Symposium",
+      "area": "security",
+      "tier": "core",
+      "dblp_slug": "ndss",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/ndss/ndss{year}"
+      ]
+    },
+    {
+      "acronym": "ISCA",
+      "name": "International Symposium on Computer Architecture",
+      "area": "architecture",
+      "tier": "core",
+      "dblp_slug": "isca",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/isca/isca{year}"
+      ]
+    },
+    {
+      "acronym": "MICRO",
+      "name": "IEEE/ACM International Symposium on Microarchitecture",
+      "area": "architecture",
+      "tier": "core",
+      "dblp_slug": "micro",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/micro/micro{year}"
+      ]
+    },
+    {
+      "acronym": "HPCA",
+      "name": "IEEE International Symposium on High-Performance Computer Architecture",
+      "area": "architecture",
+      "tier": "core",
+      "dblp_slug": "hpca",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/hpca/hpca{year}"
+      ]
+    },
+    {
+      "acronym": "ASPLOS",
+      "name": "International Conference on Architectural Support for Programming Languages and Operating Systems",
+      "area": "architecture",
+      "tier": "core",
+      "dblp_slug": "asplos",
+      "main_toc_patterns": [
+        "https://dblp.org/db/conf/asplos/asplos{year}*"
+      ]
+    }
+  ]
+}

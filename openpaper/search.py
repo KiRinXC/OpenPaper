@@ -1,0 +1,997 @@
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+from openpaper.text import normalize_abstract_text
+
+
+class SearchError(RuntimeError):
+    """Raised when the local paper search index cannot be used."""
+
+
+SEARCH_START_MARKER = "\u0001"
+SEARCH_END_MARKER = "\u0002"
+_SEARCH_TOKEN_PATTERN = re.compile(r"[\w]+(?:[-'][\w]+)*", re.UNICODE)
+_DBLP_AUTHOR_SUFFIX_PATTERN = re.compile(r"\s+\d{4}$")
+SEARCH_MODES = frozenset({"keyword", "author"})
+
+
+def ensure_search_schema(
+    database_path: Path,
+    *,
+    rebuild: bool = False,
+) -> dict[str, Any]:
+    """Create and optionally rebuild the SQLite FTS5 search index."""
+    if not database_path.exists():
+        raise SearchError(f"database does not exist: {database_path}")
+
+    connection = sqlite3.connect(database_path)
+    try:
+        fts_exists = connection.execute(
+            """
+            SELECT 1
+            FROM sqlite_master
+            WHERE type = 'table' AND name = 'papers_fts'
+            """
+        ).fetchone() is not None
+        with connection:
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_papers_search_filters
+                ON papers (is_in_scope, year, venue, title)
+                """
+            )
+            paper_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(papers)")
+            }
+            facet_columns = [
+                "is_in_scope",
+                "year",
+                "venue",
+                "area",
+            ]
+            if "publication_type" in paper_columns:
+                facet_columns.append("publication_type")
+            facet_columns.append("venue_name")
+            if "abstract_status" in paper_columns:
+                facet_columns.append("abstract_status")
+            _ensure_index_columns(
+                connection,
+                index_name="idx_papers_facets",
+                table_name="papers",
+                columns=facet_columns,
+            )
+            _ensure_index_columns(
+                connection,
+                index_name="idx_papers_random_candidates",
+                table_name="papers",
+                columns=[
+                    "is_in_scope",
+                    *(
+                        ["abstract_status"]
+                        if "abstract_status" in paper_columns
+                        else []
+                    ),
+                    "year",
+                    "venue",
+                ],
+            )
+            author_table_exists = connection.execute(
+                """
+                SELECT 1
+                FROM sqlite_master
+                WHERE type = 'table' AND name = 'paper_authors'
+                """
+            ).fetchone() is not None
+            if author_table_exists:
+                connection.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS
+                        idx_paper_authors_name_nocase
+                    ON paper_authors (name COLLATE NOCASE)
+                    """
+                )
+            connection.execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS papers_fts USING fts5(
+                    title,
+                    author_names,
+                    abstract,
+                    content = 'papers',
+                    content_rowid = 'rowid',
+                    tokenize = 'unicode61 remove_diacritics 2'
+                )
+                """
+            )
+            connection.executescript(
+                """
+                CREATE TRIGGER IF NOT EXISTS papers_search_after_insert
+                AFTER INSERT ON papers BEGIN
+                    INSERT INTO papers_fts(
+                        rowid, title, author_names, abstract
+                    ) VALUES (
+                        new.rowid, new.title, new.author_names, new.abstract
+                    );
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS papers_search_after_delete
+                AFTER DELETE ON papers BEGIN
+                    INSERT INTO papers_fts(
+                        papers_fts, rowid, title, author_names, abstract
+                    ) VALUES (
+                        'delete',
+                        old.rowid,
+                        old.title,
+                        old.author_names,
+                        old.abstract
+                    );
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS papers_search_after_update
+                AFTER UPDATE OF title, author_names, abstract ON papers BEGIN
+                    INSERT INTO papers_fts(
+                        papers_fts, rowid, title, author_names, abstract
+                    ) VALUES (
+                        'delete',
+                        old.rowid,
+                        old.title,
+                        old.author_names,
+                        old.abstract
+                    );
+                    INSERT INTO papers_fts(
+                        rowid, title, author_names, abstract
+                    ) VALUES (
+                        new.rowid,
+                        new.title,
+                        new.author_names,
+                        new.abstract
+                    );
+                END;
+                """
+            )
+            if rebuild or not fts_exists:
+                connection.execute(
+                    "INSERT INTO papers_fts(papers_fts) VALUES ('rebuild')"
+                )
+        indexed = connection.execute(
+            """
+            SELECT COUNT(*)
+            FROM papers
+            WHERE is_in_scope = 1
+            """
+        ).fetchone()[0]
+        return {
+            "database": database_path.as_posix(),
+            "indexed_papers": indexed,
+            "rebuilt": rebuild or not fts_exists,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except sqlite3.OperationalError as exc:
+        if "fts5" in str(exc).lower():
+            raise SearchError(
+                "this Python SQLite build does not include FTS5"
+            ) from exc
+        raise
+    finally:
+        connection.close()
+
+
+def get_search_facets(database_path: Path) -> dict[str, Any]:
+    connection = _open_read_only(database_path)
+    connection.row_factory = sqlite3.Row
+    try:
+        active_join, active_scope, active_parameters = (
+            _active_scope_query_parts(connection)
+        )
+        index_hint = (
+            "INDEXED BY idx_papers_facets"
+            if _has_index(connection, "idx_papers_facets")
+            else ""
+        )
+        publication_type = (
+            "MAX(p.publication_type)"
+            if _has_column(connection, "papers", "publication_type")
+            else "'conference'"
+        )
+        abstract_count = (
+            "SUM(p.abstract_status = 'found')"
+            if _has_column(connection, "papers", "abstract_status")
+            else "SUM(p.abstract IS NOT NULL)"
+        )
+        rows = connection.execute(
+            f"""
+            SELECT p.year,
+                   p.venue,
+                   MAX(p.venue_name) AS venue_name,
+                   MAX(p.area) AS area,
+                   {publication_type} AS publication_type,
+                   COUNT(*) AS paper_count,
+                   {abstract_count} AS with_abstract
+            FROM papers AS p {index_hint}
+            {active_join}
+            WHERE p.is_in_scope = 1
+              AND {active_scope}
+            GROUP BY p.year, p.venue
+            """,
+            active_parameters,
+        ).fetchall()
+
+        years = sorted(
+            {int(row["year"]) for row in rows},
+            reverse=True,
+        )
+        venues_by_id: dict[str, dict[str, Any]] = {}
+        total_papers = 0
+        with_abstract = 0
+        for row in rows:
+            paper_count = int(row["paper_count"] or 0)
+            abstract_total = int(row["with_abstract"] or 0)
+            total_papers += paper_count
+            with_abstract += abstract_total
+            venue = venues_by_id.setdefault(
+                row["venue"],
+                {
+                    "id": row["venue"],
+                    "name": row["venue_name"],
+                    "area": row["area"],
+                    "publication_type": row["publication_type"],
+                    "count": 0,
+                },
+            )
+            venue["count"] += paper_count
+        area_order = {
+            "ai": 1,
+            "security": 2,
+            "architecture": 3,
+        }
+        venues = sorted(
+            venues_by_id.values(),
+            key=lambda venue: (
+                area_order.get(venue["area"], 4),
+                venue["id"].casefold(),
+            ),
+        )
+        return {
+            "years": years,
+            "venues": venues,
+            "total_papers": total_papers,
+            "with_abstract": with_abstract,
+            "min_year": min(years) if years else None,
+            "max_year": max(years) if years else None,
+        }
+    finally:
+        connection.close()
+
+
+def search_papers(
+    database_path: Path,
+    *,
+    query: str = "",
+    mode: str = "keyword",
+    year: int | None = None,
+    venues: Iterable[str] = (),
+    page: int = 1,
+    page_size: int = 20,
+) -> dict[str, Any]:
+    if page < 1:
+        raise SearchError("page must be greater than or equal to 1")
+    if page_size < 1 or page_size > 50:
+        raise SearchError("page_size must be between 1 and 50")
+    normalized_mode = mode.strip().lower()
+    if normalized_mode not in SEARCH_MODES:
+        raise SearchError(
+            "mode must be either 'keyword' or 'author'"
+        )
+
+    venue_values_list: list[str] = []
+    seen_venues: set[str] = set()
+    for venue in venues:
+        cleaned_venue = venue.strip() if venue else ""
+        venue_key = cleaned_venue.casefold()
+        if cleaned_venue and venue_key not in seen_venues:
+            seen_venues.add(venue_key)
+            venue_values_list.append(cleaned_venue)
+    venue_values = tuple(venue_values_list)
+    normalized_query = " ".join(query.split())
+    fts_query = (
+        build_keyword_fts_query(normalized_query)
+        if normalized_mode == "keyword"
+        else ""
+    )
+    offset = (page - 1) * page_size
+
+    connection = _open_read_only(database_path)
+    connection.row_factory = sqlite3.Row
+    try:
+        active_scope, active_parameters = _active_scope_filter(connection)
+        filters, parameters = _build_filters(
+            year,
+            venue_values,
+            active_scope=active_scope,
+            active_parameters=active_parameters,
+        )
+        matched_authors: dict[str, list[dict[str, Any]]] = {}
+        if normalized_mode == "author" and normalized_query:
+            _require_author_schema(connection)
+            author_filter, author_parameters = _build_author_filter(
+                normalized_query
+            )
+            author_matches = f"""
+                (
+                    SELECT DISTINCT pa.dblp_key
+                    FROM paper_authors AS pa
+                    WHERE {author_filter}
+                ) AS author_matches
+            """
+            total = connection.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM {author_matches}
+                CROSS JOIN papers AS p
+                  ON p.dblp_key = author_matches.dblp_key
+                WHERE {filters}
+                """,
+                (*author_parameters, *parameters),
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""
+                SELECT p.*,
+                       NULL AS relevance,
+                       NULL AS title_snippet,
+                       NULL AS abstract_snippet
+                FROM {author_matches}
+                CROSS JOIN papers AS p
+                  ON p.dblp_key = author_matches.dblp_key
+                WHERE {filters}
+                ORDER BY p.year DESC, p.venue, p.title
+                LIMIT ? OFFSET ?
+                """,
+                (
+                    *author_parameters,
+                    *parameters,
+                    page_size,
+                    offset,
+                ),
+            ).fetchall()
+            matched_authors = _load_matched_authors(
+                connection,
+                [row["dblp_key"] for row in rows],
+                author_filter,
+                author_parameters,
+            )
+        elif normalized_mode == "author":
+            total = 0
+            rows = []
+        elif fts_query:
+            _require_search_index(connection)
+            total = connection.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM papers_fts
+                CROSS JOIN papers AS p
+                  ON p.rowid = papers_fts.rowid
+                WHERE papers_fts MATCH ?
+                  AND {filters}
+                """,
+                (fts_query, *parameters),
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""
+                SELECT p.*,
+                       bm25(papers_fts, 8.0, 3.0, 1.0) AS relevance,
+                       snippet(
+                           papers_fts,
+                           0,
+                           ?,
+                           ?,
+                           ' … ',
+                           18
+                       ) AS title_snippet,
+                       snippet(
+                           papers_fts,
+                           2,
+                           ?,
+                           ?,
+                           ' … ',
+                           38
+                       ) AS abstract_snippet
+                FROM papers_fts
+                CROSS JOIN papers AS p
+                  ON p.rowid = papers_fts.rowid
+                WHERE papers_fts MATCH ?
+                  AND {filters}
+                ORDER BY relevance, p.year DESC, p.title
+                LIMIT ? OFFSET ?
+                """,
+                (
+                    SEARCH_START_MARKER,
+                    SEARCH_END_MARKER,
+                    SEARCH_START_MARKER,
+                    SEARCH_END_MARKER,
+                    fts_query,
+                    *parameters,
+                    page_size,
+                    offset,
+                ),
+            ).fetchall()
+        else:
+            total = connection.execute(
+                f"""
+                SELECT COUNT(*)
+                FROM papers AS p
+                WHERE {filters}
+                """,
+                parameters,
+            ).fetchone()[0]
+            rows = connection.execute(
+                f"""
+                SELECT p.*,
+                       NULL AS relevance,
+                       NULL AS title_snippet,
+                       NULL AS abstract_snippet
+                FROM papers AS p
+                WHERE {filters}
+                ORDER BY p.year DESC, p.venue, p.title
+                LIMIT ? OFFSET ?
+                """,
+                (*parameters, page_size, offset),
+            ).fetchall()
+        affiliations = _load_affiliations(
+            connection,
+            [row["dblp_key"] for row in rows],
+        )
+    except sqlite3.OperationalError as exc:
+        raise SearchError(f"search query failed: {exc}") from exc
+    finally:
+        connection.close()
+
+    return {
+        "query": query.strip(),
+        "mode": normalized_mode,
+        "year": year,
+        "venues": list(venue_values),
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": max(1, (total + page_size - 1) // page_size),
+        "items": [
+            _serialize_paper(
+                row,
+                affiliations.get(row["dblp_key"], ()),
+                matched_authors.get(row["dblp_key"], ()),
+            )
+            for row in rows
+        ],
+    }
+
+
+def get_random_paper(database_path: Path) -> dict[str, Any] | None:
+    connection = _open_read_only(database_path)
+    connection.row_factory = sqlite3.Row
+    try:
+        active_join, active_scope, active_parameters = (
+            _active_scope_query_parts(connection)
+        )
+        index_hint = (
+            "INDEXED BY idx_papers_random_candidates"
+            if _has_index(
+                connection,
+                "idx_papers_random_candidates",
+            )
+            else ""
+        )
+        has_abstract_status = _has_column(
+            connection,
+            "papers",
+            "abstract_status",
+        )
+        abstract_filter = (
+            "p.abstract_status = 'found'"
+            if has_abstract_status
+            else (
+                "p.abstract IS NOT NULL "
+                "AND LENGTH(TRIM(p.abstract)) > 0"
+            )
+        )
+        candidate = connection.execute(
+            f"""
+            SELECT p.rowid
+            FROM papers AS p {index_hint}
+            {active_join}
+            WHERE p.is_in_scope = 1
+              AND {abstract_filter}
+              AND {active_scope}
+            ORDER BY RANDOM()
+            LIMIT 1
+            """,
+            active_parameters,
+        ).fetchone()
+        if candidate is None:
+            return None
+        row = connection.execute(
+            """
+            SELECT p.*,
+                   NULL AS relevance,
+                   NULL AS title_snippet,
+                   NULL AS abstract_snippet
+            FROM papers AS p
+            WHERE p.rowid = ?
+            """,
+            (candidate["rowid"],),
+        ).fetchone()
+        if row is None:
+            return None
+        affiliations = _load_affiliations(
+            connection,
+            [row["dblp_key"]],
+        )
+        return _serialize_paper(
+            row,
+            affiliations.get(row["dblp_key"], ()),
+        )
+    finally:
+        connection.close()
+
+
+def get_paper(database_path: Path, dblp_key: str) -> dict[str, Any] | None:
+    connection = _open_read_only(database_path)
+    connection.row_factory = sqlite3.Row
+    try:
+        row = connection.execute(
+            """
+            SELECT p.*,
+                   NULL AS relevance,
+                   NULL AS title_snippet,
+                   NULL AS abstract_snippet
+            FROM papers AS p
+            WHERE p.dblp_key = ? AND p.is_in_scope = 1
+            """,
+            (dblp_key,),
+        ).fetchone()
+        if row is None:
+            return None
+        affiliations = _load_affiliations(connection, [dblp_key])
+        return _serialize_paper(
+            row,
+            affiliations.get(dblp_key, ()),
+        )
+    finally:
+        connection.close()
+
+
+def build_fts_query(value: str) -> str:
+    """Convert ordinary user text into a safe FTS5 AND-prefix query."""
+    tokens = _SEARCH_TOKEN_PATTERN.findall(value.strip())
+    return " AND ".join(
+        f'"{token.replace(chr(34), chr(34) * 2)}"*'
+        for token in tokens
+    )
+
+
+def build_keyword_fts_query(value: str) -> str:
+    """Build a safe title-and-abstract-only FTS5 query."""
+    token_query = build_fts_query(value)
+    if not token_query:
+        return ""
+    return f"{{title abstract}} : ({token_query})"
+
+
+def _build_filters(
+    year: int | None,
+    venues: tuple[str, ...],
+    *,
+    active_scope: str = "1 = 1",
+    active_parameters: Sequence[Any] = (),
+) -> tuple[str, tuple[Any, ...]]:
+    clauses = ["p.is_in_scope = 1", active_scope]
+    parameters: list[Any] = list(active_parameters)
+    if year is not None:
+        clauses.append("p.year = ?")
+        parameters.append(year)
+    if venues:
+        placeholders = ", ".join("?" for _ in venues)
+        clauses.append(
+            f"p.venue COLLATE NOCASE IN ({placeholders})"
+        )
+        parameters.extend(venues)
+    return " AND ".join(clauses), tuple(parameters)
+
+
+def _serialize_paper(
+    row: sqlite3.Row,
+    affiliation_rows: Iterable[sqlite3.Row] = (),
+    matched_authors: Iterable[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    authors: list[dict[str, Any]] = []
+    raw_authors = row["authors_json"]
+    if raw_authors:
+        try:
+            value = json.loads(raw_authors)
+            if isinstance(value, list):
+                authors = [
+                    dict(author)
+                    for author in value
+                    if isinstance(author, dict)
+                ]
+        except json.JSONDecodeError:
+            authors = []
+    for index, author in enumerate(authors, start=1):
+        author.setdefault("position", index)
+        author["affiliations"] = []
+
+    institutions: list[dict[str, Any]] = []
+    institution_ordinals: dict[str, int] = {}
+    affiliations_by_author: dict[int, list[dict[str, Any]]] = {}
+    for affiliation in affiliation_rows:
+        identity = (
+            affiliation["institution_id"]
+            or affiliation["display_name"].casefold()
+        )
+        ordinal = institution_ordinals.get(identity)
+        if ordinal is None:
+            ordinal = len(institutions) + 1
+            institution_ordinals[identity] = ordinal
+            institutions.append(
+                {
+                    "ordinal": ordinal,
+                    "institution_id": affiliation["institution_id"],
+                    "display_name": affiliation["display_name"],
+                    "raw_affiliation": affiliation["raw_affiliation"],
+                    "ror": affiliation["ror"],
+                    "country_code": affiliation["country_code"],
+                    "institution_type": affiliation["institution_type"],
+                    "source": affiliation["source"],
+                }
+            )
+        affiliations_by_author.setdefault(
+            affiliation["author_position"],
+            [],
+        ).append(
+            {
+                "ordinal": ordinal,
+                "institution_id": affiliation["institution_id"],
+                "display_name": affiliation["display_name"],
+                "raw_affiliation": affiliation["raw_affiliation"],
+                "source": affiliation["source"],
+                "match_confidence": affiliation["match_confidence"],
+            }
+        )
+    for author in authors:
+        position = author.get("position")
+        if isinstance(position, int):
+            author["affiliations"] = affiliations_by_author.get(
+                position,
+                [],
+            )
+    return {
+        "dblp_key": row["dblp_key"],
+        "title": row["title"],
+        "title_snippet": row["title_snippet"],
+        "authors": authors,
+        "matched_authors": list(matched_authors),
+        "institutions": institutions,
+        "author_names": row["author_names"] or "",
+        "abstract": normalize_abstract_text(row["abstract"]),
+        "abstract_snippet": normalize_abstract_text(
+            row["abstract_snippet"]
+        ),
+        "abstract_status": row["abstract_status"],
+        "venue": row["venue"],
+        "venue_name": row["venue_name"],
+        "area": row["area"],
+        "publication_type": _row_value(
+            row,
+            "publication_type",
+            "conference",
+        ),
+        "year": row["year"],
+        "doi": row["doi"],
+        "dblp_url": row["dblp_url"],
+        "document_url": row["document_url"],
+        "pdf_url": row["pdf_url"],
+        "abstract_source": row["abstract_source"],
+        "abstract_source_url": row["abstract_source_url"],
+        "affiliation_status": _row_value(
+            row,
+            "affiliation_status",
+            "pending",
+        ),
+        "affiliation_source": _row_value(
+            row,
+            "affiliation_source",
+            None,
+        ),
+        "relevance": row["relevance"],
+    }
+
+
+def _load_affiliations(
+    connection: sqlite3.Connection,
+    dblp_keys: Sequence[str],
+) -> dict[str, list[sqlite3.Row]]:
+    if not dblp_keys:
+        return {}
+    exists = connection.execute(
+        """
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name = 'paper_author_affiliations'
+        """
+    ).fetchone()
+    if exists is None:
+        return {}
+    placeholders = ", ".join("?" for _ in dblp_keys)
+    rows = connection.execute(
+        f"""
+        SELECT paa.dblp_key,
+               paa.author_position,
+               paa.affiliation_position,
+               paa.institution_id,
+               paa.display_name,
+               paa.raw_affiliation,
+               paa.source,
+               paa.match_confidence,
+               i.ror,
+               i.country_code,
+               i.institution_type
+        FROM paper_author_affiliations AS paa
+        LEFT JOIN institutions AS i
+          ON i.institution_id = paa.institution_id
+        WHERE paa.dblp_key IN ({placeholders})
+        ORDER BY
+            paa.dblp_key,
+            paa.author_position,
+            paa.affiliation_position
+        """,
+        tuple(dblp_keys),
+    ).fetchall()
+    grouped: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        grouped.setdefault(row["dblp_key"], []).append(row)
+    return grouped
+
+
+def _build_author_filter(query: str) -> tuple[str, tuple[str, ...]]:
+    normalized_query = " ".join(query.split()).casefold()
+    if _DBLP_AUTHOR_SUFFIX_PATTERN.search(normalized_query):
+        return "pa.name = ? COLLATE NOCASE", (normalized_query,)
+    return (
+        """
+        (
+            pa.name = ? COLLATE NOCASE
+            OR (
+                pa.name >= ? COLLATE NOCASE
+                AND pa.name <= ? COLLATE NOCASE
+                AND SUBSTR(TRIM(pa.name), -5, 1) = ' '
+                AND SUBSTR(TRIM(pa.name), -4)
+                    GLOB '[0-9][0-9][0-9][0-9]'
+            )
+        )
+        """,
+        (
+            normalized_query,
+            f"{normalized_query} 0000",
+            f"{normalized_query} 9999",
+        ),
+    )
+
+
+def _load_matched_authors(
+    connection: sqlite3.Connection,
+    dblp_keys: Sequence[str],
+    author_filter: str,
+    author_parameters: Sequence[str],
+) -> dict[str, list[dict[str, Any]]]:
+    if not dblp_keys:
+        return {}
+    placeholders = ", ".join("?" for _ in dblp_keys)
+    rows = connection.execute(
+        f"""
+        SELECT pa.dblp_key,
+               pa.position,
+               pa.dblp_pid,
+               pa.name
+        FROM paper_authors AS pa
+        WHERE pa.dblp_key IN ({placeholders})
+          AND {author_filter}
+        ORDER BY pa.dblp_key, pa.position
+        """,
+        (*dblp_keys, *author_parameters),
+    ).fetchall()
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(row["dblp_key"], []).append(
+            {
+                "position": row["position"],
+                "dblp_pid": row["dblp_pid"],
+                "name": row["name"],
+            }
+        )
+    return grouped
+
+
+def _row_value(
+    row: sqlite3.Row,
+    key: str,
+    default: Any,
+) -> Any:
+    return row[key] if key in row.keys() else default
+
+
+def _open_read_only(database_path: Path) -> sqlite3.Connection:
+    if not database_path.exists():
+        raise SearchError(f"database does not exist: {database_path}")
+    resolved = database_path.resolve()
+    try:
+        return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+    except sqlite3.OperationalError as exc:
+        raise SearchError(f"cannot open database: {database_path}") from exc
+
+
+def _active_scope_filter(
+    connection: sqlite3.Connection,
+) -> tuple[str, tuple[Any, ...]]:
+    tables = {
+        row[0]
+        for row in connection.execute(
+            """
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+              AND name IN ('system_settings', 'source_settings')
+            """
+        )
+    }
+    if tables != {"system_settings", "source_settings"}:
+        return "1 = 1", ()
+    row = connection.execute(
+        """
+        SELECT data_start_year,
+               CASE data_end_mode
+                   WHEN 'current' THEN CAST(strftime('%Y', 'now') AS INTEGER)
+                   ELSE data_end_year
+               END AS effective_end_year
+        FROM system_settings
+        WHERE settings_id = 1
+        """
+    ).fetchone()
+    if row is None:
+        return "1 = 1", ()
+    return (
+        """
+        p.year BETWEEN ? AND ?
+        AND EXISTS (
+            SELECT 1
+            FROM source_settings AS active_source
+            WHERE active_source.source_id = p.venue
+              AND active_source.enabled = 1
+        )
+        """,
+        (int(row[0]), int(row[1])),
+    )
+
+
+def _active_scope_query_parts(
+    connection: sqlite3.Connection,
+) -> tuple[str, str, tuple[Any, ...]]:
+    tables = {
+        row[0]
+        for row in connection.execute(
+            """
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+              AND name IN ('system_settings', 'source_settings')
+            """
+        )
+    }
+    if tables != {"system_settings", "source_settings"}:
+        return "", "1 = 1", ()
+    row = connection.execute(
+        """
+        SELECT data_start_year,
+               CASE data_end_mode
+                   WHEN 'current' THEN CAST(strftime('%Y', 'now') AS INTEGER)
+                   ELSE data_end_year
+               END AS effective_end_year
+        FROM system_settings
+        WHERE settings_id = 1
+        """
+    ).fetchone()
+    if row is None:
+        return "", "1 = 1", ()
+    return (
+        """
+        JOIN source_settings AS active_source
+          ON active_source.source_id = p.venue
+         AND active_source.enabled = 1
+        """,
+        "p.year BETWEEN ? AND ?",
+        (int(row[0]), int(row[1])),
+    )
+
+
+def _has_column(
+    connection: sqlite3.Connection,
+    table: str,
+    column: str,
+) -> bool:
+    return any(
+        row[1] == column
+        for row in connection.execute(f"PRAGMA table_info({table})")
+    )
+
+
+def _has_index(
+    connection: sqlite3.Connection,
+    index_name: str,
+) -> bool:
+    return connection.execute(
+        """
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'index' AND name = ?
+        """,
+        (index_name,),
+    ).fetchone() is not None
+
+
+def _ensure_index_columns(
+    connection: sqlite3.Connection,
+    *,
+    index_name: str,
+    table_name: str,
+    columns: Sequence[str],
+) -> None:
+    existing_columns = [
+        row[2]
+        for row in connection.execute(
+            f"PRAGMA index_info({index_name})"
+        )
+    ]
+    if existing_columns == list(columns):
+        return
+    connection.execute(f"DROP INDEX IF EXISTS {index_name}")
+    connection.execute(
+        f"""
+        CREATE INDEX {index_name}
+        ON {table_name} ({", ".join(columns)})
+        """
+    )
+
+
+def _require_search_index(connection: sqlite3.Connection) -> None:
+    exists = connection.execute(
+        """
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'papers_fts'
+        """
+    ).fetchone()
+    if exists is None:
+        raise SearchError(
+            "search index is missing; run `python -m openpaper "
+            "build-search-index` first"
+        )
+
+
+def _require_author_schema(connection: sqlite3.Connection) -> None:
+    exists = connection.execute(
+        """
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'paper_authors'
+        """
+    ).fetchone()
+    if exists is None:
+        raise SearchError(
+            "author metadata is missing; run `python -m openpaper "
+            "fetch-dblp-authors` first"
+        )
