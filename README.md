@@ -491,7 +491,8 @@ curl http://127.0.0.1:8000/api/health
 The first build can take several minutes. A healthy deployment has the
 following lifecycle:
 
-- `init`: `Exited (0)` after seeding, normalizing abstracts, and checking FTS;
+- `init`: `Exited (0)` after seeding, normalizing abstracts, checking FTS,
+  and assigning the live database to the unprivileged runtime user;
 - `web`: `Up (healthy)`;
 - `worker`: `Up`.
 

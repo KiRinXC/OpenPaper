@@ -19,3 +19,9 @@ python -m openpaper clean-abstracts \
 
 python -m openpaper build-search-index \
   --database "$database"
+
+# The one-shot initializer runs as root so it can read a host seed whose mode
+# is 0600. Hand the persistent database and writable directories back to the
+# unprivileged runtime user before web and worker start.
+chown openpaper:openpaper /app/data /app/data/backups
+chown -R openpaper:openpaper /app/data/papers

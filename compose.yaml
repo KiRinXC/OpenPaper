@@ -16,6 +16,7 @@ x-openpaper-service: &openpaper-service
 services:
   init:
     <<: *openpaper-service
+    user: root
     restart: "no"
     command: ["sh", "/app/scripts/container-init.sh"]
     volumes:
