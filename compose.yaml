@@ -22,27 +22,6 @@ services:
       - openpaper-data:/app/data
       - ./data/papers/openpaper.sqlite3:/seed/openpaper.sqlite3:ro
 
-  secret-init:
-    <<: *openpaper-service
-    user: root
-    restart: "no"
-    command:
-      - sh
-      - -c
-      - >-
-        set -eu;
-        cp /run/secrets/s2_api_key /secret-store/s2_api_key;
-        cp /run/secrets/openalex_api_key /secret-store/openalex_api_key;
-        chown 10001:10001
-        /secret-store/s2_api_key /secret-store/openalex_api_key;
-        chmod 0400
-        /secret-store/s2_api_key /secret-store/openalex_api_key
-    volumes:
-      - openpaper-secrets:/secret-store
-    secrets:
-      - s2_api_key
-      - openalex_api_key
-
   web:
     <<: *openpaper-service
     command:
@@ -97,24 +76,14 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-      secret-init:
-        condition: service_completed_successfully
       web:
         condition: service_healthy
+    env_file:
+      - .env
     volumes:
       - openpaper-data:/app/data
-      - openpaper-secrets:/run/openpaper-secrets:ro
     environment:
       TZ: Asia/Shanghai
-      S2_API_KEY_FILE: /run/openpaper-secrets/s2_api_key
-      OPENALEX_API_KEY_FILE: /run/openpaper-secrets/openalex_api_key
 
 volumes:
   openpaper-data:
-  openpaper-secrets:
-
-secrets:
-  s2_api_key:
-    file: ./secrets/s2_api_key.txt
-  openalex_api_key:
-    file: ./secrets/openalex_api_key.txt

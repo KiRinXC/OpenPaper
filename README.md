@@ -379,7 +379,6 @@ The Git repository contains application code and configuration, but it does
 not contain runtime data or API keys. In particular, `.gitignore` excludes:
 
 - `.env`;
-- `secrets/*.txt`;
 - the complete `data/` directory, including
   `data/papers/openpaper.sqlite3`.
 
@@ -388,7 +387,6 @@ push, verify the exclusions:
 
 ```powershell
 git check-ignore -v .env
-git check-ignore -v secrets/s2_api_key.txt
 git check-ignore -v data/papers/openpaper.sqlite3
 git status
 ```
@@ -436,62 +434,55 @@ Clone into the WSL Linux filesystem rather than `/mnt/c` or `/mnt/d`:
 
 ```bash
 cd /home/ucas
-git clone git@github.com:YOUR_ACCOUNT/OpenPaper.git
+git clone https://github.com/KiRinXC/OpenPaper.git
 cd OpenPaper
 ```
 
-Download the database Release asset into the exact path expected by Compose:
+Download the current database Release asset into the exact path expected by
+Compose:
 
 ```bash
 mkdir -p data/papers
-gh auth login
-gh release download dataset-YYYY-MM-DD \
-  --repo YOUR_ACCOUNT/OpenPaper \
-  --pattern openpaper.sqlite3 \
-  --dir data/papers
+curl -fL \
+  "https://github.com/KiRinXC/OpenPaper/releases/download/dataset-2026-07-27/openpaper.sqlite3" \
+  -o data/papers/openpaper.sqlite3
 test -s data/papers/openpaper.sqlite3
 ls -lh data/papers/openpaper.sqlite3
 ```
 
-For a public repository, the Release asset can alternatively be downloaded
-without the GitHub CLI:
+Optionally verify this snapshot:
 
 ```bash
-curl -fL \
-  "https://github.com/YOUR_ACCOUNT/OpenPaper/releases/download/dataset-YYYY-MM-DD/openpaper.sqlite3" \
-  -o data/papers/openpaper.sqlite3
+echo "80024c77fbbbc08702695affb432dd7b785b8b6107aa09d582c1f56cff213f13  data/papers/openpaper.sqlite3" \
+  | sha256sum --check
 ```
 
-Create the two ignored Docker secret files. Reading the values interactively
-keeps the keys out of shell history. The OpenAlex key may be empty, but its
-file must still exist:
+Create one ignored `.env` file from the committed template:
 
 ```bash
-umask 077
-mkdir -p secrets
-
-read -rsp "Semantic Scholar API key: " openpaper_s2_key
-printf '%s' "$openpaper_s2_key" > secrets/s2_api_key.txt
-unset openpaper_s2_key
-echo
-
-read -rsp "OpenAlex API key (Enter for none): " openpaper_openalex_key
-printf '%s' "$openpaper_openalex_key" > secrets/openalex_api_key.txt
-unset openpaper_openalex_key
-echo
-
-chmod 600 secrets/*.txt
+cp .env.example .env
+chmod 600 .env
+nano .env
 ```
 
-The Compose stack reads these secret files directly; copying `.env.example`
-is not required for Docker deployment.
+Fill in:
+
+```dotenv
+S2_API_KEY=YOUR_SEMANTIC_SCHOLAR_KEY
+OPENALEX_API_KEY=YOUR_OPENALEX_KEY
+```
+
+The worker receives these values as container environment variables. This is
+convenient for a private, single-user deployment, but container environment
+variables can be inspected by a user with Docker access. Never commit `.env`
+or share its contents.
 
 Verify Docker and start every service:
 
 ```bash
 docker version
 docker compose version
-docker compose config
+docker compose config --quiet
 docker compose up -d --build
 docker compose ps -a
 curl http://127.0.0.1:8000/api/health
@@ -501,20 +492,20 @@ The first build can take several minutes. A healthy deployment has the
 following lifecycle:
 
 - `init`: `Exited (0)` after seeding, normalizing abstracts, and checking FTS;
-- `secret-init`: `Exited (0)` after installing the API keys;
 - `web`: `Up (healthy)`;
 - `worker`: `Up`.
 
-The two exited one-shot services are expected and do not indicate a failure.
+The exited `init` one-shot service is expected and does not indicate a failure.
 Open <http://127.0.0.1:8000> from Windows after the health endpoint returns
 `{"status":"ok"}`.
 
 If initialization reports `OpenPaper seed database is missing`, verify
-`data/papers/openpaper.sqlite3`. If Compose reports a missing secret, verify
-both files under `secrets/`. Diagnose other startup failures with:
+`data/papers/openpaper.sqlite3`. If Compose reports that `.env` is missing,
+copy `.env.example` and fill in both keys. Diagnose other startup failures
+with:
 
 ```bash
-docker compose logs --tail=200 init secret-init web worker
+docker compose logs --tail=200 init web worker
 ```
 
 For later code-only upgrades, keep the live database volume and rebuild:
@@ -525,9 +516,8 @@ docker compose up -d --build
 ```
 
 Use `docker compose down` to stop the stack without deleting data. Do not use
-`docker compose down -v` unless the live database, its backups, and installed
-secret volume should all be deleted and the next start should reseed from the
-downloaded Release snapshot.
+`docker compose down -v` unless the live database and its backups should be
+deleted and the next start should reseed from the downloaded Release snapshot.
 
 ## WSL and Docker deployment
 
@@ -541,18 +531,17 @@ The Compose stack contains:
 - a persistent worker for automatic metadata, abstract, and affiliation jobs;
 - a named volume for the live database and its backups.
 
-Prepare ignored Docker secret files once:
+Prepare the ignored environment file once:
 
 ```bash
 cd /home/ucas/OpenPaper
-mkdir -p secrets
-printf '%s' 'YOUR_SEMANTIC_SCHOLAR_KEY' > secrets/s2_api_key.txt
-printf '%s' 'YOUR_OPENALEX_KEY' > secrets/openalex_api_key.txt
-chmod 600 secrets/*.txt
+cp .env.example .env
+chmod 600 .env
+nano .env
 ```
 
-OpenAlex can be queried without a key, but a key is recommended for more
-predictable limits. An empty `openalex_api_key.txt` is accepted.
+Fill in both variables from `.env.example`; the worker uses them for abstract
+and paper-affiliation enrichment.
 
 Build and start:
 

@@ -36,25 +36,14 @@ mkdir -p "$target_directory"
     -cf - .
 ) | tar -xf - -C "$target_directory"
 
-if [ -f "$source_directory/.env" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  . "$source_directory/.env"
-  set +a
-fi
-
 umask 077
-mkdir -p "$target_directory/secrets"
-printf '%s' "${S2_API_KEY:-}" \
-  > "$target_directory/secrets/s2_api_key.txt"
-printf '%s' "${OPENALEX_API_KEY:-}" \
-  > "$target_directory/secrets/openalex_api_key.txt"
+if [ -f "$source_directory/.env" ]; then
+  install -m 600 "$source_directory/.env" "$target_directory/.env"
+fi
 
 printf 'target=%s\n' "$target_directory"
 printf 'files=%s\n' "$(find "$target_directory" -type f | wc -l)"
 printf 'database_bytes=%s\n' \
   "$(stat -c %s "$target_directory/data/papers/openpaper.sqlite3")"
-printf 's2_secret_bytes=%s\n' \
-  "$(stat -c %s "$target_directory/secrets/s2_api_key.txt")"
-printf 'openalex_secret_bytes=%s\n' \
-  "$(stat -c %s "$target_directory/secrets/openalex_api_key.txt")"
+printf 'env_file=%s\n' \
+  "$(test -f "$target_directory/.env" && printf present || printf missing)"
