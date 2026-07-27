@@ -16,6 +16,20 @@ SUPPORTED_TIERS = frozenset({"core", "extended"})
 SUPPORTED_PUBLICATION_TYPES = frozenset({"conference", "journal"})
 SUPPORTED_STREAM_TYPES = frozenset({"conf", "journals"})
 DBLP_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SOURCE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+SUPPORTED_PREPUBLICATION_ADAPTERS = frozenset(
+    {
+        "aaai_ojs",
+        "architecture_program",
+        "ccs_accepted_papers",
+        "ieee_sp_accepted_papers",
+        "ndss_accepted_papers",
+        "pmlr_icml",
+        "proceedings_index",
+        "researchr_main_track",
+        "usenix_accepted_papers",
+    }
+)
 
 
 class ConfigError(ValueError):
@@ -41,6 +55,104 @@ def canonicalize_venue_acronym(
 
 
 @dataclass(frozen=True)
+class PrepublicationSource:
+    source_id: str
+    adapter: str
+    url_templates: tuple[str, ...]
+    start_year: int | None = None
+    end_year: int | None = None
+
+    @classmethod
+    def from_dict(
+        cls,
+        value: Any,
+        field: str,
+    ) -> "PrepublicationSource":
+        if not isinstance(value, dict):
+            raise ConfigError(f"{field} must be a JSON object")
+        source = cls(
+            source_id=_required_text(
+                value.get("source_id"),
+                f"{field}.source_id",
+            ),
+            adapter=_required_text(
+                value.get("adapter"),
+                f"{field}.adapter",
+            ),
+            url_templates=_text_list(
+                value.get("url_templates"),
+                f"{field}.url_templates",
+            ),
+            start_year=_optional_year(
+                value.get("start_year"),
+                f"{field}.start_year",
+            ),
+            end_year=_optional_year(
+                value.get("end_year"),
+                f"{field}.end_year",
+            ),
+        )
+        source.validate(field)
+        return source
+
+    def validate(self, field: str) -> None:
+        if not SOURCE_ID_PATTERN.fullmatch(self.source_id):
+            raise ConfigError(
+                f"{field}.source_id has an invalid value: "
+                f"{self.source_id!r}"
+            )
+        if not SOURCE_ID_PATTERN.fullmatch(self.adapter):
+            raise ConfigError(
+                f"{field}.adapter has an invalid value: {self.adapter!r}"
+            )
+        if self.adapter not in SUPPORTED_PREPUBLICATION_ADAPTERS:
+            choices = ", ".join(
+                sorted(SUPPORTED_PREPUBLICATION_ADAPTERS)
+            )
+            raise ConfigError(
+                f"{field}.adapter must be one of: {choices}"
+            )
+        if not self.url_templates:
+            raise ConfigError(
+                f"{field}.url_templates must not be empty"
+            )
+        if (
+            self.start_year is not None
+            and self.end_year is not None
+            and self.start_year > self.end_year
+        ):
+            raise ConfigError(
+                f"{field}.start_year must not exceed end_year"
+            )
+
+    def supports_year(self, year: int) -> bool:
+        return (
+            (self.start_year is None or year >= self.start_year)
+            and (self.end_year is None or year <= self.end_year)
+        )
+
+    def render_urls(self, year: int) -> tuple[str, ...]:
+        values = {
+            "year": year,
+            "year_short": f"{year % 100:02d}",
+            "micro_number": year - 1967,
+        }
+        return tuple(
+            template.format(**values)
+            for template in self.url_templates
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "adapter": self.adapter,
+            "url_templates": list(self.url_templates),
+            "start_year": self.start_year,
+            "end_year": self.end_year,
+        }
+
+
+@dataclass(frozen=True)
 class Venue:
     acronym: str
     name: str
@@ -50,6 +162,7 @@ class Venue:
     main_toc_patterns: tuple[str, ...] = ()
     publication_type: str = "conference"
     dblp_stream_type: str = "conf"
+    prepublication_sources: tuple[PrepublicationSource, ...] = ()
 
     @classmethod
     def from_dict(cls, value: Any, position: int) -> "Venue":
@@ -82,6 +195,21 @@ class Venue:
             dblp_stream_type=_required_text(
                 value.get("dblp_stream_type", "conf"),
                 f"venues[{position}].dblp_stream_type",
+            ),
+            prepublication_sources=tuple(
+                PrepublicationSource.from_dict(
+                    item,
+                    (
+                        f"venues[{position}]."
+                        f"prepublication_sources[{source_position}]"
+                    ),
+                )
+                for source_position, item in enumerate(
+                    _object_list(
+                        value.get("prepublication_sources", []),
+                        f"venues[{position}].prepublication_sources",
+                    )
+                )
             ),
         )
         venue.validate(position)
@@ -166,6 +294,10 @@ class Venue:
                 f"{self.dblp_slug}/index.html"
             ),
             "main_toc_patterns": list(self.main_toc_patterns),
+            "prepublication_sources": [
+                source.to_dict()
+                for source in self.prepublication_sources
+            ],
         }
 
 
@@ -182,6 +314,27 @@ def _text_list(value: Any, field: str) -> tuple[str, ...]:
     for position, item in enumerate(value):
         result.append(_required_text(item, f"{field}[{position}]"))
     return tuple(result)
+
+
+def _object_list(value: Any, field: str) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise ConfigError(f"{field} must be an array")
+    result = []
+    for position, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise ConfigError(f"{field}[{position}] must be a JSON object")
+        result.append(item)
+    return result
+
+
+def _optional_year(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ConfigError(f"{field} must be an integer")
+    if value < 1900 or value > 2200:
+        raise ConfigError(f"{field} must be between 1900 and 2200")
+    return value
 
 
 def load_venue_config(path: Path) -> tuple[int, list[Venue]]:

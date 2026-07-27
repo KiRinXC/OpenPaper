@@ -110,6 +110,13 @@ class OfficialSourceTests(unittest.TestCase):
         self.assertEqual(records[0]["title"], "A Nested Example")
         self.assertEqual(records[0]["source_id"], "pmlr-v235-example24a")
         self.assertIn("second sentence", records[0]["abstract"])
+        self.assertEqual(
+            records[0]["authors"],
+            [
+                {"name": "First Author", "affiliations": []},
+                {"name": "Second Author", "affiliations": []},
+            ],
+        )
 
     @patch("openpaper.official._request_text")
     def test_pmlr_duplicate_entries_are_collapsed(

@@ -452,6 +452,9 @@ function LibraryPage() {
                 <span className={`area-tag area-${randomPaper.area}`}>
                   {AREA_LABELS[randomPaper.area] ?? randomPaper.area}
                 </span>
+                {randomPaper.publication_status === "provisional" && (
+                  <span className="provisional-tag">预收录</span>
+                )}
                 <span>{randomPaper.venue}</span>
                 <span>{randomPaper.year}</span>
               </div>
@@ -468,7 +471,8 @@ function LibraryPage() {
                 className="discovery-link"
                 href={
                   randomPaper.document_url ||
-                  randomPaper.dblp_url
+                  randomPaper.dblp_url ||
+                  "#"
                 }
                 target="_blank"
                 rel="noreferrer"
@@ -1328,6 +1332,9 @@ function PaperCard({
         <span className={`area-tag area-${paper.area}`}>
           {AREA_LABELS[paper.area] ?? paper.area}
         </span>
+        {paper.publication_status === "provisional" && (
+          <span className="provisional-tag">预收录</span>
+        )}
         <span>{paper.venue}</span>
         <span>{paper.year}</span>
       </div>
@@ -1407,10 +1414,12 @@ function PaperCard({
       </div>
       <div className="paper-actions">
         <div className="external-links">
-          <a href={paper.dblp_url} target="_blank" rel="noreferrer">
-            DBLP
-            <ExternalLink size={14} aria-hidden="true" />
-          </a>
+          {paper.dblp_url && (
+            <a href={paper.dblp_url} target="_blank" rel="noreferrer">
+              DBLP
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          )}
           {paper.doi && (
             <a
               href={`https://doi.org/${paper.doi}`}

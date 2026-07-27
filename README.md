@@ -1,8 +1,10 @@
 # OpenPaper
 
 OpenPaper is a private, searchable paper library for selected AI, security,
-and computer architecture conferences and journals. DBLP supplies the
-canonical paper list; Semantic Scholar, OpenAlex, official proceedings,
+and computer architecture conferences and journals. It maintains a
+source-neutral canonical paper record: DBLP supplies finalized bibliographic
+metadata, while configured official prepublication pages can create papers
+before DBLP indexes them. Semantic Scholar, OpenAlex, official proceedings,
 publisher pages, and arXiv enrich abstracts and paper-level affiliations.
 
 ## Run the local search interface
@@ -107,6 +109,220 @@ conferences. After adding a source, restart the web and worker services; it
 will appear in Settings and the metadata worker will backfill every missing
 configured year.
 
+An official source that publishes accepted or Online First papers before DBLP
+can be attached to the same venue:
+
+```json
+{
+  "prepublication_sources": [
+    {
+      "source_id": "usenix_prepublication",
+      "adapter": "usenix_accepted_papers",
+      "url_templates": [
+        "https://www.usenix.org/conference/usenixsecurity{year_short}/cycle1-accepted-papers",
+        "https://www.usenix.org/conference/usenixsecurity{year_short}/cycle2-accepted-papers"
+      ],
+      "start_year": 2026
+    }
+  ]
+}
+```
+
+The ingestion framework is shared by conferences and journals, while each
+publisher page format is handled by an adapter that returns the same common
+record fields (`source_id`, title, year, URL, optional DOI, abstract, ordered
+authors, and affiliations). The default configuration enables official
+prepublication collection for all 12 sources:
+
+- NeurIPS and ICLR official proceedings indexes;
+- ICML through the matching PMLR volume;
+- AAAI OJS issues whose names exactly match `AAAI-YY Technical Tracks N`;
+- IEEE S&P, USENIX Security, and NDSS accepted-paper pages;
+- CCS's official accepted-paper JSON;
+- ISCA, MICRO, and ASPLOS main-conference program paper blocks;
+- HPCA's `Main Conference` track.
+
+The parsers deliberately select paper containers rather than arbitrary page
+headings. Workshop/tutorial pages, keynotes, breaks, student abstracts, and
+AAAI's IAAI/EAAI issues are therefore not imported. A publisher that has not
+posted its accepted-paper list yet is reported as a source error and retried
+on the next scheduled metadata run; it does not stop the other sources.
+These creator sources start at 2026 in the default configuration because the
+2020-2025 history is already finalized through DBLP. Lower `start_year` only
+when intentionally backfilling an older official list.
+
+### Adding a conference or journal before DBLP indexes it
+
+Adding only `acronym`, `dblp_slug`, and the DBLP stream is sufficient when
+DBLP already contains the publication. It is **not** sufficient when the
+publisher announces accepted, Online First, or Early Access papers before
+DBLP. In that case the coding agent must update both the venue configuration
+and the official-source collection path.
+
+Use this decision process:
+
+1. Confirm the DBLP stream, record type, and year semantics. Conferences use
+   `Inproceedings` and event year; journals use `Article` and publication year.
+2. Find a public, official source that exposes finalized paper metadata. Good
+   sources include an accepted-paper list, proceedings index, publisher API,
+   OAI-PMH endpoint, or Online First issue. Do not collect confidential
+   submission-system pages or infer acceptance from preprints.
+3. If DBLP is already current, add only the normal venue entry. If the official
+   source can lead DBLP, add `prepublication_sources`.
+4. Reuse an adapter only when the new source has the same data format and
+   paper-container semantics. A visually similar site with different HTML
+   requires a new parser and tests.
+5. If no public official source exists yet, leave prepublication collection
+   unconfigured. DBLP polling will continue, and an adapter can be added when
+   the venue or publisher exposes a suitable source.
+
+The configured adapter names are validated at startup. Their current purposes
+are:
+
+| Adapter | Expected official source |
+| --- | --- |
+| `proceedings_index` | NeurIPS/ICLR-style index with paper links and ordered authors |
+| `pmlr_icml` | ICML volume discovered from the PMLR volume index |
+| `aaai_ojs` | AAAI OJS archive and Technical Tracks issues |
+| `ieee_sp_accepted_papers` | IEEE S&P accepted-paper accordion |
+| `ccs_accepted_papers` | CCS accepted-paper JSON |
+| `usenix_accepted_papers` | USENIX accepted-paper pages |
+| `ndss_accepted_papers` | NDSS accepted-paper cards |
+| `architecture_program` | ISCA/MICRO/ASPLOS-style main-program paper blocks |
+| `researchr_main_track` | Researchr rows restricted to the main conference track |
+
+`url_templates` may use `{year}`, `{year_short}`, and `{micro_number}`. A new
+edition-number convention must be implemented in
+`PrepublicationSource.render_urls`; it must not be approximated in the JSON
+configuration.
+
+Every adapter must return records with this contract:
+
+```json
+{
+  "source_id": "stable publisher-side identifier",
+  "title": "Final paper title",
+  "year": 2026,
+  "url": "https://official.example/paper/123",
+  "doi": "10.xxxx/example",
+  "abstract": "Optional official abstract",
+  "pdf_url": "https://official.example/paper/123.pdf",
+  "track": "Optional main-conference track",
+  "authors": [
+    {
+      "name": "Alice Example",
+      "affiliations": ["Example University"]
+    }
+  ]
+}
+```
+
+Only `source_id`, `title`, `year`, and `url` are required. The remaining
+fields are nullable, but an adapter must preserve ordered authors and
+per-author affiliations whenever the official source provides them. Never
+invent an abstract or affiliation. A list-only record is valid: it is stored
+with a pending abstract and is retried by the normal recovery job.
+
+`source_id` is an identity, not a display value. Prefer a publisher article
+ID, DOI, OAI identifier, program UUID, or stable official URL. Include the
+year when a site can reuse slugs between editions. If no official identifier
+exists, use the deterministic normalized-title helper; never use a Python
+process hash or a list position that can change when the page is reordered.
+
+When a new page format needs an adapter, the coding agent must make all of
+these changes in the same pull request:
+
+1. Add the adapter name to `SUPPORTED_PREPUBLICATION_ADAPTERS` in
+   `openpaper/venues.py`.
+2. Add a fetcher and a pure parser in `openpaper/publications.py`. The fetcher
+   must turn temporary HTTP or parsing failures into source errors so one bad
+   publisher cannot stop the other venues.
+3. Register the adapter in `_sync_one_source`.
+4. Add the venue or journal and its `prepublication_sources` entry to
+   `config/venues.json`.
+5. Add realistic parser fixtures to `tests/test_publications.py` and
+   configuration validation to `tests/test_venues.py`.
+6. Update this adapter table and document any non-obvious scope rule.
+
+The parser must select publication-bearing containers, not every heading on
+the page. For conferences, explicitly exclude workshops, tutorials, keynotes,
+panels, breaks, calls for papers, artifact announcements, student abstracts,
+and other non-proceedings material. For journals, exclude editorials, covers,
+tables of contents, corrections, and news unless the user deliberately places
+those document types in scope. Placeholder or embargoed titles must remain
+skipped until the official title appears.
+
+Before considering the source complete, verify all of the following:
+
+- a known paper is parsed with the correct title, year, URL, author order, and
+  author-to-affiliation mapping;
+- obvious non-paper page elements are not parsed;
+- the parsed count is plausible against the official page;
+- two identical runs do not insert duplicates;
+- an existing provisional row is reconciled when the matching DBLP DOI or
+  unique venue/year/title record arrives;
+- a 404, an unpublished future page, or a temporary provider error is
+  reported without failing the whole metadata job.
+
+Run the required checks:
+
+```powershell
+python -m openpaper generate-dblp-links
+python -m pytest -q
+cd frontend
+npm run build
+```
+
+Exercise the new source against a disposable database first. After review,
+run it against the persistent database. On PowerShell:
+
+```powershell
+Copy-Item `
+  data/papers/openpaper.sqlite3 `
+  "$env:TEMP/openpaper-adapter-test.sqlite3"
+
+python -m openpaper sync-prepublications `
+  --venue "NEW VENUE" `
+  --year 2026 `
+  --database "$env:TEMP/openpaper-adapter-test.sqlite3"
+```
+
+Inspect the temporary database and generated summary before touching runtime
+data. The reviewed source can then be run against the persistent database:
+
+```powershell
+python -m openpaper sync-prepublications `
+  --venue "NEW VENUE" `
+  --year 2026 `
+  --database data/papers/openpaper.sqlite3
+```
+
+Rebuild Docker after changing code or bundled configuration:
+
+```bash
+docker compose up -d --build
+```
+
+The worker will then include the new source in scheduled `metadata_sync`.
+New provisional papers automatically enter search and the abstract-retry
+flow; later DBLP records reconcile onto the same stable paper identity.
+
+#### Copy-paste task for a coding agent
+
+```text
+Add <VENUE OR JOURNAL> to OpenPaper. First verify its DBLP stream, publication
+type, year semantics, and main-publication scope. Then find a public official
+accepted/Online First source that may lead DBLP. Reuse an existing
+prepublication adapter only if the source format and paper-container semantics
+really match; otherwise implement and register a new adapter. Return stable
+source IDs, final titles, correct years, official URLs, and all available DOI,
+abstract, PDF, ordered-author, and per-author-affiliation metadata. Exclude
+workshops and other non-paper content. Add configuration, parser fixtures,
+idempotence/reconciliation tests, README documentation, and run the full
+Python tests plus the frontend production build. Do not modify the persistent
+dataset while validating; use a disposable SQLite database first.
+```
+
 Generate the canonical DBLP stream and browse links:
 
 ```powershell
@@ -124,10 +340,39 @@ python -m openpaper generate-dblp-links `
   --output data/dblp_venues.json
 ```
 
+## Prepublication records and canonical identity
+
+Run the configured official-source collectors directly:
+
+```powershell
+python -m openpaper sync-prepublications `
+  --venue "NDSS" `
+  --year 2026
+```
+
+Official records without a finalized DBLP entry are stored with
+`publication_status=provisional` and shown with a `预收录` badge. Every paper
+has a stable `paper_id`; `paper_external_ids` stores its DBLP, publisher, or
+official-site identifiers and URLs. When DBLP later supplies the same paper,
+OpenPaper matches DOI first and then a unique normalized title within the same
+venue and year. It upgrades the existing row to `published`, keeps the stable
+`paper_id`, preserves collected abstracts and affiliations, and replaces the
+temporary storage key with the real DBLP key. Ambiguous matches are retained
+in `metadata_merge_reviews` for manual review rather than merged silently.
+Embargo placeholder titles are skipped and retried on the next metadata run.
+
+The scheduled `metadata_sync` job runs both DBLP and every configured
+prepublication adapter. Consequently, official accepted-paper, Online First,
+and Early Access records use the same daily update notification and automatic
+abstract-retry flow. A list page may initially expose only titles, authors,
+affiliations, and links; those rows remain `pending` for the normal abstract
+retry job until the paper page, DOI provider, or publisher exposes an
+abstract.
+
 ## Build the title dataset
 
-DBLP is used as the canonical paper-list source. Fetch all currently indexed
-conference papers from 2020 through the current year:
+Fetch all currently DBLP-indexed conference papers from 2020 through the
+current year:
 
 ```powershell
 python -m openpaper fetch-dblp-papers
@@ -285,10 +530,13 @@ python -m openpaper fetch-official-abstracts `
   --workers 16
 ```
 
-The current adapters support AAAI OJS, ICML through PMLR, NeurIPS official
-proceedings, ICLR 2020-2023 through OpenReview search, ICLR 2024-2025
-official proceedings, USENIX Security, and NDSS. A Semantic Scholar bulk
-venue/year fallback is available for still-unresolved unique title matches:
+The current abstract-recovery adapters support AAAI OJS, ICML through PMLR,
+NeurIPS official proceedings, ICLR 2020-2023 through OpenReview search, ICLR
+2024 onward through official proceedings, USENIX Security, and NDSS. The
+remaining official lists still create searchable metadata immediately; their
+abstracts are filled when a DOI, publisher page, or preprint becomes
+available. A Semantic Scholar bulk venue/year fallback is available for
+still-unresolved unique title matches:
 
 ```powershell
 python -m openpaper fetch-title-abstracts `
@@ -358,12 +606,13 @@ python -m openpaper worker
 
 It stores schedules, queued work, run summaries, failures, and a single-worker
 lock in SQLite. Metadata refresh checks the current and previous years on every
-scheduled run and backfills any enabled source/year pair not yet present.
-Only new papers need an author fetch. New papers automatically queue abstract
-recovery; old missing abstracts remain eligible after the configured retry
-age. A temporary provider failure is recorded but does not terminate the
-worker. Every metadata refresh creates a verified online SQLite backup under
-`data/backups` and retains the newest seven.
+scheduled run, checks configured official prepublication sources, and
+backfills any enabled source/year pair not yet present. New or newly reconciled
+DBLP papers receive finalized DBLP authors. New papers automatically queue
+abstract recovery; old missing abstracts remain eligible after the configured
+retry age. A temporary provider failure is recorded in the job summary but
+does not terminate the worker. Every metadata refresh creates a verified
+online SQLite backup under `data/backups` and retains the newest seven.
 
 Run one job synchronously for diagnostics:
 

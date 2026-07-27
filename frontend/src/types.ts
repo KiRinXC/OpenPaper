@@ -36,6 +36,10 @@ export interface PaperInstitution {
 
 export interface Paper {
   dblp_key: string;
+  paper_id: string;
+  dblp_record_key: string | null;
+  publication_status: "provisional" | "published";
+  metadata_source: string;
   title: string;
   title_snippet: string | null;
   authors: Author[];
@@ -51,7 +55,7 @@ export interface Paper {
   publication_type: "conference" | "journal";
   year: number;
   doi: string | null;
-  dblp_url: string;
+  dblp_url: string | null;
   document_url: string | null;
   pdf_url: string | null;
   abstract_source: string | null;

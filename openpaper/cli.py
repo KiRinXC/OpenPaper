@@ -25,6 +25,10 @@ from openpaper.dblp import (
 )
 from openpaper.export import ExportError, export_dataset
 from openpaper.pipeline import PipelineError, run_dataset_pipeline
+from openpaper.publications import (
+    PublicationSourceError,
+    sync_prepublication_sources,
+)
 from openpaper.recovery import RecoveryError, recover_missing_abstracts
 from openpaper.official import (
     OfficialSourceError,
@@ -37,7 +41,12 @@ from openpaper.text import (
     TextNormalizationError,
     clean_database_abstracts,
 )
-from openpaper.venues import ConfigError, generate_dblp_venue_links
+from openpaper.venues import (
+    ConfigError,
+    canonicalize_venue_acronym,
+    generate_dblp_venue_links,
+    load_venue_config,
+)
 
 
 DEFAULT_CONFIG_PATH = Path("config/venues.json")
@@ -158,6 +167,41 @@ def build_parser() -> argparse.ArgumentParser:
         "--summary",
         type=Path,
         default=DEFAULT_PAPERS_DIR / "official_abstracts.summary.json",
+    )
+
+    prepublications = subparsers.add_parser(
+        "sync-prepublications",
+        help=(
+            "Create or refresh provisional papers from configured "
+            "official sources."
+        ),
+    )
+    prepublications.add_argument(
+        "--config",
+        type=Path,
+        default=DEFAULT_CONFIG_PATH,
+    )
+    prepublications.add_argument(
+        "--database",
+        type=Path,
+        default=DEFAULT_PAPERS_DIR / "openpaper.sqlite3",
+    )
+    prepublications.add_argument(
+        "--year",
+        type=int,
+        default=datetime.now().year,
+    )
+    prepublications.add_argument(
+        "--venue",
+        help="Optional configured venue acronym.",
+    )
+    prepublications.add_argument(
+        "--summary",
+        type=Path,
+        default=(
+            DEFAULT_PAPERS_DIR
+            / "prepublication_sync.summary.json"
+        ),
     )
 
     enrich = subparsers.add_parser(
@@ -675,6 +719,41 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
             return 0
+        if args.command == "sync-prepublications":
+            _, catalog = load_venue_config(args.config)
+            selected = catalog
+            if args.venue:
+                canonical = canonicalize_venue_acronym(
+                    args.venue,
+                    (venue.acronym for venue in catalog),
+                )
+                if canonical is None:
+                    raise PublicationSourceError(
+                        f"unknown configured venue: {args.venue}"
+                    )
+                selected = [
+                    venue
+                    for venue in catalog
+                    if venue.acronym == canonical
+                ]
+            summary = sync_prepublication_sources(
+                args.database,
+                args.config,
+                year=args.year,
+                venues=selected,
+            )
+            args.summary.parent.mkdir(parents=True, exist_ok=True)
+            args.summary.write_text(
+                json.dumps(summary, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            print(
+                f"{args.year}: fetched {summary['fetched']} official "
+                f"records, inserted {summary['inserted']}, updated "
+                f"{summary['updated']}, matched "
+                f"{summary['matched_published']} published papers"
+            )
+            return 0
         if args.command == "fetch-abstracts":
             sources = tuple(
                 source.strip()
@@ -958,6 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
         OSError,
         OfficialSourceError,
         PipelineError,
+        PublicationSourceError,
         RecoveryError,
         RuntimeError,
         SchedulerError,

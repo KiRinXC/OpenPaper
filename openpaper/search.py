@@ -671,6 +671,22 @@ def _serialize_paper(
             )
     return {
         "dblp_key": row["dblp_key"],
+        "paper_id": _row_value(row, "paper_id", row["dblp_key"]),
+        "dblp_record_key": _row_value(
+            row,
+            "dblp_record_key",
+            row["dblp_key"],
+        ),
+        "publication_status": _row_value(
+            row,
+            "publication_status",
+            "published",
+        ),
+        "metadata_source": _row_value(
+            row,
+            "metadata_source",
+            "dblp",
+        ),
         "title": row["title"],
         "title_snippet": row["title_snippet"],
         "authors": authors,
@@ -692,7 +708,7 @@ def _serialize_paper(
         ),
         "year": row["year"],
         "doi": row["doi"],
-        "dblp_url": row["dblp_url"],
+        "dblp_url": row["dblp_url"] or None,
         "document_url": row["document_url"],
         "pdf_url": row["pdf_url"],
         "abstract_source": row["abstract_source"],

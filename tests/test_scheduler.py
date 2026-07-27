@@ -44,7 +44,9 @@ def _paper(key: str, title: str) -> dict[str, object]:
 @patch("openpaper.scheduler.backup_database")
 @patch("openpaper.scheduler.fetch_year_authors")
 @patch("openpaper.scheduler.fetch_year")
+@patch("openpaper.scheduler.sync_prepublication_sources")
 def test_metadata_sync_only_fetches_authors_for_new_papers(
+    prepublication_mock,
     fetch_year_mock,
     fetch_authors_mock,
     backup_mock,
@@ -92,6 +94,13 @@ def test_metadata_sync_only_fetches_authors_for_new_papers(
         "request_id": "request-1",
         "job_type": "abstract_retry",
         "status": "pending",
+    }
+    prepublication_mock.return_value = {
+        "runs": [],
+        "fetched": 0,
+        "inserted": 0,
+        "updated": 0,
+        "errors": [],
     }
 
     result = run_metadata_sync(

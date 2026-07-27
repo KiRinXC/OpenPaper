@@ -104,6 +104,7 @@ def fetch_pmlr_volume_records(
             "source_id": entry["key"],
             "title": title,
             "abstract": abstract,
+            "authors": _parse_bibtex_authors(fields.get("author")),
             "year": year,
             "url": _clean_bibtex_text(fields.get("url"))
             or f"https://proceedings.mlr.press/v{volume}/",
@@ -212,7 +213,7 @@ def enrich_official_scope(
         if pmlr_page_report["selected_missing"]:
             reports.append(pmlr_page_report)
         return reports
-    if venue == "ICLR" and year in {2024, 2025}:
+    if venue == "ICLR" and year >= 2024:
         return [
             enrich_iclr_from_index(
                 database_path,
@@ -1550,6 +1551,25 @@ def _clean_bibtex_text(value: str | None) -> str | None:
     cleaned = re.sub(r"[{}]", "", cleaned)
     cleaned = " ".join(cleaned.split())
     return cleaned or None
+
+
+def _parse_bibtex_authors(value: str | None) -> list[dict[str, Any]]:
+    cleaned = _clean_bibtex_text(value)
+    if not cleaned:
+        return []
+    authors = []
+    for raw_name in re.split(r"\s+and\s+", cleaned):
+        raw_name = " ".join(raw_name.split())
+        if not raw_name:
+            continue
+        if "," in raw_name:
+            family, given = raw_name.split(",", 1)
+            name = " ".join(f"{given} {family}".split())
+        else:
+            name = raw_name
+        if name:
+            authors.append({"name": name, "affiliations": []})
+    return authors
 
 
 def _request_text(

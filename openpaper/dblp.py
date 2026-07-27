@@ -734,9 +734,10 @@ def _atomic_write_text(path: Path, value: str) -> None:
 def upsert_sqlite(
     path: Path,
     records: list[dict[str, Any]],
-) -> None:
+) -> dict[str, Any]:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
     try:
         with connection:
             connection.executescript(
@@ -793,24 +794,40 @@ def upsert_sqlite(
                     connection.execute(
                         f"ALTER TABLE papers ADD COLUMN {name} {declaration}"
                     )
+            from openpaper.publications import (
+                finalize_dblp_records,
+                prepare_dblp_records,
+            )
+
+            prepared, report = prepare_dblp_records(
+                connection,
+                records,
+            )
             updated_at = datetime.now(timezone.utc).isoformat()
             connection.executemany(
                 """
                 INSERT INTO papers (
-                    dblp_key, title, venue, venue_name, area, tier, year,
+                    dblp_key, paper_id, dblp_record_key,
+                    title, venue, venue_name, area, tier, year,
                     publication_year, event_year, doi, doi_source, dblp_url,
                     toc_url, document_url, publication_type,
                     is_in_scope, scope_reason,
-                    abstract, abstract_source, metadata_source, updated_at
+                    abstract, abstract_source, metadata_source,
+                    publication_status, first_seen_at, last_seen_at,
+                    updated_at
                 ) VALUES (
-                    :dblp_key, :title, :venue, :venue_name, :area, :tier, :year,
+                    :dblp_key, :paper_id, :dblp_record_key,
+                    :title, :venue, :venue_name, :area, :tier, :year,
                     :publication_year, :event_year, :doi, :doi_source,
                     :dblp_url, :toc_url, :document_url, :publication_type,
                     :is_in_scope,
                     :scope_reason, :abstract, :abstract_source,
-                    :metadata_source, :updated_at
+                    :metadata_source, :publication_status,
+                    :first_seen_at, :last_seen_at, :updated_at
                 )
                 ON CONFLICT(dblp_key) DO UPDATE SET
+                    paper_id = COALESCE(papers.paper_id, excluded.paper_id),
+                    dblp_record_key = excluded.dblp_record_key,
                     title = excluded.title,
                     venue = excluded.venue,
                     venue_name = excluded.venue_name,
@@ -826,11 +843,20 @@ def upsert_sqlite(
                     END,
                     dblp_url = excluded.dblp_url,
                     toc_url = excluded.toc_url,
-                    document_url = excluded.document_url,
+                    document_url = COALESCE(
+                        excluded.document_url,
+                        papers.document_url
+                    ),
                     publication_type = excluded.publication_type,
                     is_in_scope = excluded.is_in_scope,
                     scope_reason = excluded.scope_reason,
                     metadata_source = excluded.metadata_source,
+                    publication_status = 'published',
+                    first_seen_at = COALESCE(
+                        papers.first_seen_at,
+                        excluded.first_seen_at
+                    ),
+                    last_seen_at = excluded.last_seen_at,
                     updated_at = excluded.updated_at
                 """,
                 [
@@ -852,9 +878,11 @@ def upsert_sqlite(
                         ),
                         "updated_at": updated_at,
                     }
-                    for record in records
+                    for record in prepared
                 ],
             )
+            finalize_dblp_records(connection, prepared)
+        return report
     finally:
         connection.close()
 

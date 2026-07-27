@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "venues": [
     {
       "acronym": "NeurIPS",
@@ -10,6 +10,16 @@
       "main_toc_patterns": [
         "https://dblp.org/db/conf/nips/neurips{year}",
         "https://dblp.org/db/conf/nips/neurips{year}db"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "neurips_proceedings",
+          "adapter": "proceedings_index",
+          "url_templates": [
+            "https://papers.neurips.cc/paper/{year}"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -20,6 +30,16 @@
       "dblp_slug": "icml",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/icml/icml{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "pmlr",
+          "adapter": "pmlr_icml",
+          "url_templates": [
+            "https://proceedings.mlr.press/"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -30,6 +50,16 @@
       "dblp_slug": "iclr",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/iclr/iclr{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "iclr_proceedings",
+          "adapter": "proceedings_index",
+          "url_templates": [
+            "https://proceedings.iclr.cc/paper_files/paper/{year}"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -40,6 +70,17 @@
       "dblp_slug": "aaai",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/aaai/aaai{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "aaai_ojs",
+          "adapter": "aaai_ojs",
+          "url_templates": [
+            "https://ojs.aaai.org/index.php/AAAI/issue/archive",
+            "https://ojs.aaai.org/index.php/AAAI/issue/archive/2"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -50,6 +91,16 @@
       "dblp_slug": "sp",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/sp/sp{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "ieee_sp_prepublication",
+          "adapter": "ieee_sp_accepted_papers",
+          "url_templates": [
+            "https://sp{year}.ieee-security.org/accepted-papers.html"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -60,6 +111,16 @@
       "dblp_slug": "ccs",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/ccs/ccs{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "ccs_prepublication",
+          "adapter": "ccs_accepted_papers",
+          "url_templates": [
+            "https://www.sigsac.org/ccs/CCS{year}/assets/accepted-papers.json"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -70,6 +131,18 @@
       "dblp_slug": "uss",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/uss/uss{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "usenix_prepublication",
+          "adapter": "usenix_accepted_papers",
+          "url_templates": [
+            "https://www.usenix.org/conference/usenixsecurity{year_short}/cycle1-accepted-papers",
+            "https://www.usenix.org/conference/usenixsecurity{year_short}/cycle2-accepted-papers",
+            "https://www.usenix.org/conference/usenixsecurity{year_short}/accepted-papers"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -80,6 +153,16 @@
       "dblp_slug": "ndss",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/ndss/ndss{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "ndss_prepublication",
+          "adapter": "ndss_accepted_papers",
+          "url_templates": [
+            "https://www.ndss-symposium.org/ndss{year}/accepted-papers/"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -90,6 +173,16 @@
       "dblp_slug": "isca",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/isca/isca{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "isca_program",
+          "adapter": "architecture_program",
+          "url_templates": [
+            "https://www.iscaconf.org/isca{year}/program/"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -100,6 +193,16 @@
       "dblp_slug": "micro",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/micro/micro{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "micro_program",
+          "adapter": "architecture_program",
+          "url_templates": [
+            "https://www.microarch.org/micro{micro_number}/program/"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -110,6 +213,16 @@
       "dblp_slug": "hpca",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/hpca/hpca{year}"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "hpca_program",
+          "adapter": "researchr_main_track",
+          "url_templates": [
+            "https://{year}.hpca-conf.org/track/hpca-{year}-main-conference"
+          ],
+          "start_year": 2026
+        }
       ]
     },
     {
@@ -120,6 +233,16 @@
       "dblp_slug": "asplos",
       "main_toc_patterns": [
         "https://dblp.org/db/conf/asplos/asplos{year}*"
+      ],
+      "prepublication_sources": [
+        {
+          "source_id": "asplos_program",
+          "adapter": "architecture_program",
+          "url_templates": [
+            "https://www.asplos-conference.org/asplos{year}/program/index.html"
+          ],
+          "start_year": 2026
+        }
       ]
     }
   ]

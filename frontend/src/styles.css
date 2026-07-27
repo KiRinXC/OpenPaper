@@ -903,7 +903,7 @@ a {
   font-weight: 750;
 }
 
-.paper-meta > span:not(:first-child)::before {
+.paper-meta > span:not(:first-child):not(.provisional-tag)::before {
   margin-right: 7px;
   color: var(--border-strong);
   content: "·";
@@ -912,6 +912,13 @@ a {
 .area-tag {
   padding: 4px 7px;
   border-radius: 5px;
+}
+
+.provisional-tag {
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: #fff1c7;
+  color: #7a5310;
 }
 
 .area-ai {

@@ -19,6 +19,7 @@ from openpaper.dblp import (
     upsert_sqlite,
 )
 from openpaper.recovery import recover_missing_abstracts
+from openpaper.publications import sync_prepublication_sources
 from openpaper.search import ensure_search_schema
 from openpaper.settings import (
     JOB_TYPES,
@@ -135,35 +136,54 @@ def run_metadata_sync(
         data_directory / "backups",
     )
     total_fetched = 0
+    total_prepublication_fetched = 0
     new_keys: list[str] = []
     updated_by_year: dict[str, dict[str, int]] = {}
     for year in years:
         records = fetch_year(sources, year)
-        existing = _existing_keys(
-            database_path,
-            [record["dblp_key"] for record in records],
-        )
-        year_new_keys = [
-            record["dblp_key"]
-            for record in records
-            if record["dblp_key"] not in existing
-        ]
-        upsert_sqlite(database_path, records)
-        if year_new_keys:
+        upsert_report = upsert_sqlite(database_path, records)
+        year_new_keys = list(upsert_report["inserted_keys"])
+        author_keys = {
+            *year_new_keys,
+            *(
+                item["dblp_key"]
+                for item in upsert_report["reconciled"]
+            ),
+        }
+        if author_keys:
             authors = fetch_year_authors(sources, year)
             upsert_authors(
                 database_path,
                 {
                     key: value
                     for key, value in authors.items()
-                    if key in set(year_new_keys)
+                    if key in author_keys
                 },
             )
+        prepublication = sync_prepublication_sources(
+            database_path,
+            config_path,
+            year=year,
+            venues=sources,
+        )
+        prepublication_keys = [
+            key
+            for report in prepublication["runs"]
+            for key in report["inserted_keys"]
+        ]
         total_fetched += len(records)
+        total_prepublication_fetched += prepublication["fetched"]
         new_keys.extend(year_new_keys)
+        new_keys.extend(prepublication_keys)
         updated_by_year[str(year)] = {
             "fetched": len(records),
-            "new": len(year_new_keys),
+            "new": len(year_new_keys) + prepublication["inserted"],
+            "dblp_new": len(year_new_keys),
+            "dblp_reconciled": len(upsert_report["reconciled"]),
+            "prepublication_fetched": prepublication["fetched"],
+            "prepublication_new": prepublication["inserted"],
+            "prepublication_updated": prepublication["updated"],
+            "prepublication_errors": len(prepublication["errors"]),
         }
     search_report = ensure_search_schema(database_path)
     abstract_request = None
@@ -173,6 +193,7 @@ def run_metadata_sync(
         "years": years,
         "sources": [source.acronym for source in sources],
         "fetched": total_fetched,
+        "prepublication_fetched": total_prepublication_fetched,
         "new_papers": len(new_keys),
         "new_keys": new_keys,
         "by_year": updated_by_year,
@@ -447,6 +468,7 @@ def _metadata_years(
                     SELECT 1
                     FROM papers
                     WHERE venue = ? AND year = ?
+                      AND dblp_record_key IS NOT NULL
                     LIMIT 1
                     """,
                     (source, year),
@@ -457,34 +479,6 @@ def _metadata_years(
     finally:
         connection.close()
     return sorted(years)
-
-
-def _existing_keys(
-    database_path: Path,
-    keys: list[str],
-) -> set[str]:
-    if not keys:
-        return set()
-    connection = sqlite3.connect(database_path)
-    try:
-        result: set[str] = set()
-        for start in range(0, len(keys), 800):
-            batch = keys[start : start + 800]
-            placeholders = ",".join("?" for _ in batch)
-            result.update(
-                row[0]
-                for row in connection.execute(
-                    f"""
-                    SELECT dblp_key
-                    FROM papers
-                    WHERE dblp_key IN ({placeholders})
-                    """,
-                    batch,
-                )
-            )
-        return result
-    finally:
-        connection.close()
 
 
 def _claim_pending_request(

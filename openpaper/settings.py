@@ -13,6 +13,7 @@ from openpaper.venues import (
     canonicalize_venue_acronym,
     load_venue_config,
 )
+from openpaper.publications import ensure_publication_schema
 
 
 class SettingsError(RuntimeError):
@@ -37,6 +38,7 @@ def ensure_system_schema(
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA synchronous = NORMAL")
         with connection:
+            ensure_publication_schema(connection)
             paper_columns = {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(papers)")

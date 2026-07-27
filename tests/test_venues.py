@@ -37,7 +37,7 @@ class VenueConfigTests(unittest.TestCase):
     def test_default_config_has_expected_twelve_venues(self) -> None:
         schema_version, venues = load_venue_config(CONFIG_PATH)
 
-        self.assertEqual(schema_version, 1)
+        self.assertEqual(schema_version, 2)
         self.assertEqual(len(venues), 12)
         self.assertEqual(
             {venue.acronym for venue in venues},
@@ -55,6 +55,46 @@ class VenueConfigTests(unittest.TestCase):
                 "HPCA",
                 "ASPLOS",
             },
+        )
+        usenix = next(
+            venue
+            for venue in venues
+            if venue.acronym == "USENIX Security"
+        )
+        self.assertEqual(
+            usenix.prepublication_sources[0].render_urls(2026)[0],
+            (
+                "https://www.usenix.org/conference/"
+                "usenixsecurity26/cycle1-accepted-papers"
+            ),
+        )
+        self.assertTrue(
+            all(venue.prepublication_sources for venue in venues)
+        )
+        self.assertEqual(
+            {
+                source.adapter
+                for venue in venues
+                for source in venue.prepublication_sources
+            },
+            {
+                "aaai_ojs",
+                "architecture_program",
+                "ccs_accepted_papers",
+                "ieee_sp_accepted_papers",
+                "ndss_accepted_papers",
+                "pmlr_icml",
+                "proceedings_index",
+                "researchr_main_track",
+                "usenix_accepted_papers",
+            },
+        )
+        micro = next(
+            venue for venue in venues if venue.acronym == "MICRO"
+        )
+        self.assertEqual(
+            micro.prepublication_sources[0].render_urls(2026)[0],
+            "https://www.microarch.org/micro59/program/",
         )
 
     def test_irregular_dblp_slugs_generate_canonical_links(self) -> None:
