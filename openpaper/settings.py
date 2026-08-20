@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from datetime import date, datetime, timezone
@@ -300,8 +301,16 @@ def update_system_settings(
             existing["update_hour"],
         ),
         "timezone": payload.get("timezone", existing["timezone"]),
+        "recommendation_year_bias": payload.get(
+            "recommendation_year_bias",
+            existing["recommendation_year_bias"],
+        ),
     }
     _validate_settings(values)
+    values["recommendation_year_bias"] = _validate_preference_value(
+        values["recommendation_year_bias"],
+        field="recommendation_year_bias",
+    )
     enabled_sources = payload.get("enabled_sources")
     catalog_ids = tuple(source["id"] for source in current["sources"])
     if enabled_sources is not None:
@@ -335,6 +344,56 @@ def update_system_settings(
             if source["enabled"]
         }
 
+    raw_weights = payload.get("recommendation_weights")
+    if raw_weights is None:
+        recommendation_weights = {
+            source["id"]: source["recommendation_weight"]
+            for source in current["sources"]
+        }
+    else:
+        if not isinstance(raw_weights, dict):
+            raise SettingsError("recommendation_weights must be an object")
+        recommendation_weights: dict[str, float] = {}
+        unknown: list[str] = []
+        for source_id, weight in raw_weights.items():
+            raw_source_id = str(source_id).strip()
+            canonical_id = canonicalize_venue_acronym(
+                raw_source_id,
+                catalog_ids,
+            )
+            if canonical_id is None:
+                unknown.append(raw_source_id)
+                continue
+            if canonical_id in recommendation_weights:
+                raise SettingsError(
+                    f"duplicate source in recommendation_weights: "
+                    f"{canonical_id}"
+                )
+            recommendation_weights[canonical_id] = (
+                _validate_preference_value(
+                    weight,
+                    field=f"recommendation weight for {canonical_id}",
+                )
+            )
+        if unknown:
+            raise SettingsError(
+                "unknown recommendation sources: "
+                + ", ".join(sorted(set(unknown), key=str.casefold))
+            )
+        if set(recommendation_weights) != set(catalog_ids):
+            raise SettingsError(
+                "recommendation_weights must include every configured "
+                "source exactly once"
+            )
+    if not any(
+        recommendation_weights[source_id] > 0
+        for source_id in selected_ids
+    ):
+        raise SettingsError(
+            "at least one enabled source must have a recommendation "
+            "weight above 0"
+        )
+
     connection = sqlite3.connect(database_path, timeout=30)
     try:
         with connection:
@@ -344,6 +403,7 @@ def update_system_settings(
                 SET data_start_year = ?,
                     data_end_mode = ?,
                     data_end_year = ?,
+                    recommendation_year_bias = ?,
                     auto_metadata = ?,
                     metadata_interval_hours = ?,
                     auto_abstracts = ?,
@@ -365,6 +425,7 @@ def update_system_settings(
                         if values["data_end_mode"] == "fixed"
                         else None
                     ),
+                    values["recommendation_year_bias"],
                     int(bool(values["auto_metadata"])),
                     values["metadata_interval_hours"],
                     int(bool(values["auto_abstracts"])),
@@ -385,12 +446,13 @@ def update_system_settings(
             connection.executemany(
                 """
                 UPDATE source_settings
-                SET enabled = ?, updated_at = ?
+                SET enabled = ?, recommendation_weight = ?, updated_at = ?
                 WHERE source_id = ?
                 """,
                 [
                     (
                         int(source_id in selected_ids),
+                        recommendation_weights[source_id],
                         _now(),
                         source_id,
                     )
@@ -738,8 +800,9 @@ def _serialize_settings(row: sqlite3.Row) -> dict[str, Any]:
         "data_end_mode": row["data_end_mode"],
         "data_end_year": row["data_end_year"],
         "effective_end_year": end_year,
-        "recommendation_year_bias": float(
-            row["recommendation_year_bias"]
+        "recommendation_year_bias": _validate_preference_value(
+            row["recommendation_year_bias"],
+            field="recommendation_year_bias",
         ),
         "auto_metadata": bool(row["auto_metadata"]),
         "metadata_interval_hours": int(row["metadata_interval_hours"]),
@@ -772,9 +835,27 @@ def _serialize_source(
         "publication_type": source.publication_type,
         "dblp_slug": source.dblp_slug,
         "enabled": enabled,
-        "recommendation_weight": float(recommendation_weight),
+        "recommendation_weight": _validate_preference_value(
+            recommendation_weight,
+            field=f"recommendation weight for {source.acronym}",
+        ),
         "paper_count": paper_count,
     }
+
+
+def _validate_preference_value(value: Any, *, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SettingsError(f"{field} must be a number")
+    normalized = float(value)
+    if not math.isfinite(normalized) or not 0.0 <= normalized <= 1.0:
+        raise SettingsError(f"{field} must be between 0.0 and 1.0")
+    if not math.isclose(
+        normalized * 10,
+        round(normalized * 10),
+        abs_tol=1e-9,
+    ):
+        raise SettingsError(f"{field} must use increments of 0.1")
+    return round(normalized, 1)
 
 
 def _validate_settings(values: dict[str, Any]) -> None:

@@ -2,6 +2,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,6 +22,7 @@ from openpaper.search import (
     search_papers,
 )
 from openpaper.settings import (
+    SettingsError,
     get_daily_update_digest,
     get_job_status,
     get_system_settings,
@@ -520,6 +522,110 @@ def test_recommendation_defaults_migrate_legacy_settings(
     assert second == first
     assert "recommendation_year_bias" in system_columns
     assert "recommendation_weight" in source_columns
+
+
+def _recommendation_weights(
+    settings: dict[str, Any],
+    value: float,
+) -> dict[str, float]:
+    return {source["id"]: value for source in settings["sources"]}
+
+
+def test_recommendation_preferences_round_trip(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    weights = _recommendation_weights(current, 1.0)
+    weights["NeurIPS"] = 0.2
+    weights["USENIX Security"] = 0.0
+
+    updated = update_system_settings(
+        database,
+        config,
+        {
+            "revision": current["settings"]["revision"],
+            "recommendation_year_bias": 0.8,
+            "recommendation_weights": weights,
+        },
+    )
+
+    by_id = {source["id"]: source for source in updated["sources"]}
+    assert updated["settings"]["recommendation_year_bias"] == 0.8
+    assert by_id["NeurIPS"]["recommendation_weight"] == 0.2
+    assert by_id["USENIX Security"]["recommendation_weight"] == 0.0
+    assert by_id["USENIX Security"]["enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [-0.1, 1.1, 0.25, float("inf"), float("nan"), True],
+)
+def test_recommendation_year_bias_is_validated(
+    tmp_path: Path,
+    value: Any,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    with pytest.raises(SettingsError, match="recommendation_year_bias"):
+        update_system_settings(
+            database,
+            config,
+            {
+                "revision": current["settings"]["revision"],
+                "recommendation_year_bias": value,
+            },
+        )
+
+
+def test_recommendation_weights_require_complete_nonzero_enabled_map(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    incomplete = _recommendation_weights(current, 1.0)
+    incomplete.pop("CCS")
+    with pytest.raises(SettingsError, match="every configured source"):
+        update_system_settings(
+            database,
+            config,
+            {"recommendation_weights": incomplete},
+        )
+    with pytest.raises(SettingsError, match="recommendation weight"):
+        update_system_settings(
+            database,
+            config,
+            {
+                "enabled_sources": ["CCS"],
+                "recommendation_weights": _recommendation_weights(
+                    current,
+                    0.0,
+                ),
+            },
+        )
+
+
+def test_recommendation_weights_reject_alias_collisions(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    weights = _recommendation_weights(current, 1.0)
+    weights["neurips"] = weights.pop("NeurIPS")
+    weights["NEURIPS"] = 0.5
+
+    with pytest.raises(SettingsError, match="duplicate source"):
+        update_system_settings(
+            database,
+            config,
+            {"recommendation_weights": weights},
+        )
 
 
 def test_settings_canonicalize_mixed_case_source_ids(
