@@ -70,7 +70,7 @@ def create_app(
         if result is None:
             raise HTTPException(
                 status_code=404,
-                detail="no paper with an abstract is available",
+                detail="no paper matches the recommendation settings",
             )
         return JSONResponse(
             content=result,

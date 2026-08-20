@@ -1012,7 +1012,35 @@ def test_local_web_api(tmp_path: Path) -> None:
     assert random_paper.status_code == 200
     assert random_paper.headers["cache-control"] == "no-store"
     assert settings.status_code == 200
-    assert settings.json()["settings"]["data_start_year"] == 2020
+    settings_payload = settings.json()
+    assert settings_payload["settings"]["data_start_year"] == 2020
+    assert (
+        settings_payload["settings"]["recommendation_year_bias"]
+        == 0.5
+    )
+    assert all(
+        source["recommendation_weight"] == 1.0
+        for source in settings_payload["sources"]
+    )
+    weights = {
+        source["id"]: 1.0
+        for source in settings_payload["sources"]
+    }
+    weights["CCS"] = 0.4
+    saved = client.put(
+        "/api/settings",
+        json={
+            "revision": settings_payload["settings"]["revision"],
+            "recommendation_year_bias": 0.9,
+            "recommendation_weights": weights,
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["recommendation_year_bias"] == 0.9
+    saved_sources = {
+        source["id"]: source for source in saved.json()["sources"]
+    }
+    assert saved_sources["CCS"]["recommendation_weight"] == 0.4
     assert daily_update.status_code == 200
     assert daily_update.headers["cache-control"] == "no-store"
     assert [item["label"] for item in daily_update.json()["items"]] == [
@@ -1022,6 +1050,48 @@ def test_local_web_api(tmp_path: Path) -> None:
     ]
     assert queued.status_code == 200
     assert queued.json()["status"] == "pending"
+
+
+def test_recommendation_api_validation_and_empty_result(
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+    client = TestClient(
+        create_app(
+            database_path=database,
+            frontend_path=tmp_path / "frontend",
+        )
+    )
+    settings = client.get("/api/settings").json()
+    zero_weights = {
+        source["id"]: 0.0 for source in settings["sources"]
+    }
+
+    rejected = client.put(
+        "/api/settings",
+        json={
+            "revision": settings["settings"]["revision"],
+            "recommendation_weights": zero_weights,
+        },
+    )
+    assert rejected.status_code == 400
+
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            "UPDATE papers SET abstract_status = 'pending'"
+        )
+    connection.close()
+    empty = client.get("/api/papers/random")
+    assert empty.status_code == 404
+    assert empty.json()["detail"] == (
+        "no paper matches the recommendation settings"
+    )
 
 
 def test_affiliation_author_matching_preserves_dblp_suffix() -> None:
