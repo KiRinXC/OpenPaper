@@ -82,14 +82,15 @@ function readUrlState() {
 }
 
 function App() {
+  const isSettingsPage = window.location.pathname === "/settings";
   return (
     <>
-      {window.location.pathname === "/settings" ? (
+      {isSettingsPage ? (
         <SettingsPage />
       ) : (
         <LibraryPage />
       )}
-      <DailyUpdateReminder />
+      {!isSettingsPage && <DailyUpdateReminder />}
     </>
   );
 }

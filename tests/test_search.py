@@ -1108,6 +1108,7 @@ def test_settings_ui_exposes_recommendation_sliders() -> None:
     assert 'type="range"' in app_source
     assert 'step="0.1"' in app_source
     assert "仅影响首页“随机发现”" in app_source
+    assert "{!isSettingsPage && <DailyUpdateReminder />}" in app_source
     assert ".recommendation-source-groups" in style_source
     assert ".recommendation-year" in style_source
 

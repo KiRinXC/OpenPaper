@@ -1440,7 +1440,7 @@ a {
   display: grid;
   padding: 17px 0 21px;
   align-items: center;
-  grid-template-columns: 150px minmax(220px, 1fr) 106px;
+  grid-template-columns: 180px minmax(220px, 1fr) 106px;
   gap: 20px;
   border-block: 1px solid var(--border);
 }
