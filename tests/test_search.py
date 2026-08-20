@@ -14,6 +14,8 @@ from openpaper.affiliations import (
 )
 from openpaper.search import (
     SearchError,
+    _weighted_choice,
+    _year_weight,
     build_fts_query,
     build_keyword_fts_query,
     ensure_search_schema,
@@ -452,6 +454,177 @@ def test_random_paper_has_abstract_and_respects_settings(
     assert random_paper["abstract"]
     assert facets["years"] == [2024]
     assert [venue["id"] for venue in facets["venues"]] == ["CCS"]
+
+
+class StubRandom:
+    def __init__(self, values: list[float], offset: int = 0) -> None:
+        self.values = iter(values)
+        self.offset = offset
+
+    def random(self) -> float:
+        return next(self.values)
+
+    def randrange(self, stop: int) -> int:
+        assert 0 <= self.offset < stop
+        return self.offset
+
+
+def test_year_weight_has_neutral_and_sixteen_to_one_endpoints() -> None:
+    assert _year_weight(
+        2020,
+        minimum_year=2020,
+        maximum_year=2026,
+        bias=0.5,
+    ) == 1.0
+    newest = _year_weight(
+        2026,
+        minimum_year=2020,
+        maximum_year=2026,
+        bias=1.0,
+    )
+    oldest = _year_weight(
+        2020,
+        minimum_year=2020,
+        maximum_year=2026,
+        bias=1.0,
+    )
+    assert newest / oldest == pytest.approx(16.0)
+    assert _year_weight(
+        2020,
+        minimum_year=2026,
+        maximum_year=2026,
+        bias=1.0,
+    ) == 1.0
+
+
+def test_weighted_choice_honors_boundaries_and_zero_weights() -> None:
+    items = [("small", 0.0), ("first", 0.2), ("second", 0.8)]
+    assert _weighted_choice(items, StubRandom([0.0])) == "first"
+    assert _weighted_choice(items, StubRandom([0.999])) == "second"
+
+
+def _add_provisional_ccs_paper(database: Path) -> None:
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            INSERT INTO papers (
+                dblp_key, paper_id, title, venue, venue_name, area, tier,
+                year, publication_year, event_year, dblp_url, abstract,
+                abstract_source, metadata_source, updated_at,
+                abstract_status, author_names, is_in_scope, scope_reason,
+                publication_status
+            ) VALUES (
+                'local/op_recent_ccs', 'op_recent_ccs',
+                'A Current Provisional Security Paper', 'CCS',
+                'ACM Conference on Computer and Communications Security',
+                'security', 'top', 2026, 2026, 2026, '',
+                'A current official abstract.', 'ccs_prepublication',
+                'ccs_prepublication', '2026-08-20T00:00:00+00:00',
+                'found', 'Recent Author', 1, 'main_proceedings',
+                'provisional'
+            )
+            """
+        )
+    connection.close()
+
+
+def _add_extra_ccs_candidates(database: Path, count: int) -> None:
+    connection = sqlite3.connect(database)
+    with connection:
+        for index in range(count):
+            connection.execute(
+                """
+                INSERT INTO papers (
+                    dblp_key, title, venue, venue_name, area, tier,
+                    year, publication_year, doi, dblp_url,
+                    document_url, abstract, abstract_source,
+                    metadata_source, updated_at, abstract_status,
+                    abstract_source_url, authors_json, author_names,
+                    pdf_url, is_in_scope, scope_reason
+                )
+                SELECT ?, title || ?, venue, venue_name, area, tier,
+                       year, publication_year, doi, ?,
+                       document_url, abstract, abstract_source,
+                       metadata_source, updated_at, abstract_status,
+                       abstract_source_url, authors_json, author_names,
+                       pdf_url, is_in_scope, scope_reason
+                FROM papers
+                WHERE dblp_key = 'conf/ccs/Example24'
+                """,
+                (
+                    f"conf/ccs/Extra{index}",
+                    f" Extra {index}",
+                    f"https://dblp.org/rec/conf/ccs/Extra{index}",
+                ),
+            )
+    connection.close()
+
+
+def test_random_paper_uses_venue_weights_independent_of_counts(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _add_extra_ccs_candidates(database, 4)
+    ensure_search_schema(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    weights = _recommendation_weights(current, 0.0)
+    weights["CCS"] = 1.0
+    weights["ICML"] = 1.0
+    update_system_settings(
+        database,
+        config,
+        {
+            "revision": current["settings"]["revision"],
+            "data_start_year": 2023,
+            "data_end_mode": "fixed",
+            "data_end_year": 2024,
+            "enabled_sources": ["CCS", "ICML"],
+            "recommendation_weights": weights,
+        },
+    )
+
+    paper = get_random_paper(database, rng=StubRandom([0.75, 0.0]))
+
+    assert paper is not None
+    assert paper["venue"] == "ICML"
+
+
+def test_recent_bias_includes_current_year_provisional_paper(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    _add_provisional_ccs_paper(database)
+    weights = _recommendation_weights(current, 0.0)
+    weights["CCS"] = 1.0
+    update_system_settings(
+        database,
+        config,
+        {
+            "revision": current["settings"]["revision"],
+            "data_start_year": 2024,
+            "data_end_mode": "fixed",
+            "data_end_year": 2026,
+            "enabled_sources": ["CCS"],
+            "recommendation_year_bias": 1.0,
+            "recommendation_weights": weights,
+        },
+    )
+
+    paper = get_random_paper(
+        database,
+        rng=StubRandom([0.0, 0.999], offset=0),
+    )
+
+    assert paper is not None
+    assert paper["year"] == 2026
+    assert paper["publication_status"] == "provisional"
 
 
 def _create_legacy_settings_schema(path: Path) -> None:

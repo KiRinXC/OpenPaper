@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import math
+import random
 import re
 import sqlite3
 from datetime import datetime, timezone
@@ -19,6 +21,40 @@ SEARCH_END_MARKER = "\u0002"
 _SEARCH_TOKEN_PATTERN = re.compile(r"[\w]+(?:[-'][\w]+)*", re.UNICODE)
 _DBLP_AUTHOR_SUFFIX_PATTERN = re.compile(r"\s+\d{4}$")
 SEARCH_MODES = frozenset({"keyword", "author"})
+
+
+def _year_weight(
+    year: int,
+    *,
+    minimum_year: int,
+    maximum_year: int,
+    bias: float,
+) -> float:
+    if minimum_year == maximum_year:
+        return 1.0
+    position = (year - minimum_year) / (maximum_year - minimum_year)
+    return 4.0 ** (
+        (2.0 * bias - 1.0) * (2.0 * position - 1.0)
+    )
+
+
+def _weighted_choice(
+    items: Sequence[tuple[Any, float]],
+    rng: Any,
+) -> Any:
+    eligible = [(item, weight) for item, weight in items if weight > 0]
+    total = math.fsum(weight for _, weight in eligible)
+    if not eligible or total <= 0:
+        raise SearchError(
+            "no positive recommendation weights are available"
+        )
+    target = rng.random() * total
+    cumulative = 0.0
+    for item, weight in eligible:
+        cumulative += weight
+        if target < cumulative:
+            return item
+    return eligible[-1][0]
 
 
 def ensure_search_schema(
@@ -471,7 +507,13 @@ def search_papers(
     }
 
 
-def get_random_paper(database_path: Path) -> dict[str, Any] | None:
+def get_random_paper(
+    database_path: Path,
+    *,
+    rng: Any | None = None,
+) -> dict[str, Any] | None:
+    if rng is None:
+        rng = random.SystemRandom()
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
     try:
@@ -499,7 +541,97 @@ def get_random_paper(database_path: Path) -> dict[str, Any] | None:
                 "AND LENGTH(TRIM(p.abstract)) > 0"
             )
         )
-        candidate = connection.execute(
+        has_recommendation_weight = bool(active_join) and _has_column(
+            connection,
+            "source_settings",
+            "recommendation_weight",
+        )
+        recommendation_weight = (
+            "MAX(active_source.recommendation_weight)"
+            if has_recommendation_weight
+            else "1.0"
+        )
+        candidates = connection.execute(
+            f"""
+            SELECT p.venue,
+                   p.year,
+                   COUNT(*) AS candidate_count,
+                   {recommendation_weight} AS recommendation_weight
+            FROM papers AS p {index_hint}
+            {active_join}
+            WHERE p.is_in_scope = 1
+              AND {abstract_filter}
+              AND {active_scope}
+            GROUP BY p.venue, p.year
+            ORDER BY p.venue, p.year
+            """,
+            active_parameters,
+        ).fetchall()
+        if not candidates:
+            return None
+
+        year_bias = 0.5
+        if _has_column(
+            connection,
+            "system_settings",
+            "recommendation_year_bias",
+        ):
+            preference = connection.execute(
+                """
+                SELECT recommendation_year_bias
+                FROM system_settings
+                WHERE settings_id = 1
+                """
+            ).fetchone()
+            if preference is not None:
+                year_bias = float(preference[0])
+
+        venue_years: dict[str, list[tuple[int, int]]] = {}
+        venue_weights: dict[str, float] = {}
+        for candidate in candidates:
+            venue = str(candidate["venue"])
+            venue_years.setdefault(venue, []).append(
+                (
+                    int(candidate["year"]),
+                    int(candidate["candidate_count"]),
+                )
+            )
+            venue_weights[venue] = float(
+                candidate["recommendation_weight"]
+            )
+        venue_choices = [
+            (venue, venue_weights[venue])
+            for venue in sorted(venue_years)
+            if venue_weights[venue] > 0
+        ]
+        if not venue_choices:
+            return None
+        selected_venue = _weighted_choice(venue_choices, rng)
+
+        years = venue_years[selected_venue]
+        minimum_year = min(year for year, _ in years)
+        maximum_year = max(year for year, _ in years)
+        selected_year = _weighted_choice(
+            [
+                (
+                    year,
+                    candidate_count
+                    * _year_weight(
+                        year,
+                        minimum_year=minimum_year,
+                        maximum_year=maximum_year,
+                        bias=year_bias,
+                    ),
+                )
+                for year, candidate_count in years
+            ],
+            rng,
+        )
+        candidate_count = next(
+            count for year, count in years if year == selected_year
+        )
+        offset = rng.randrange(candidate_count)
+        selected = connection.execute(
             f"""
             SELECT p.rowid
             FROM papers AS p {index_hint}
@@ -507,12 +639,19 @@ def get_random_paper(database_path: Path) -> dict[str, Any] | None:
             WHERE p.is_in_scope = 1
               AND {abstract_filter}
               AND {active_scope}
-            ORDER BY RANDOM()
-            LIMIT 1
+              AND p.venue = ?
+              AND p.year = ?
+            ORDER BY p.rowid
+            LIMIT 1 OFFSET ?
             """,
-            active_parameters,
+            (
+                *active_parameters,
+                selected_venue,
+                selected_year,
+                offset,
+            ),
         ).fetchone()
-        if candidate is None:
+        if selected is None:
             return None
         row = connection.execute(
             """
@@ -523,7 +662,7 @@ def get_random_paper(database_path: Path) -> dict[str, Any] | None:
             FROM papers AS p
             WHERE p.rowid = ?
             """,
-            (candidate["rowid"],),
+            (selected["rowid"],),
         ).fetchone()
         if row is None:
             return None
