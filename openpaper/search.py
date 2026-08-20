@@ -57,6 +57,25 @@ def _weighted_choice(
     return eligible[-1][0]
 
 
+def _persisted_preference_value(value: Any, *, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SearchError(f"invalid persisted {field}: must be a number")
+    normalized = float(value)
+    if not math.isfinite(normalized) or not 0.0 <= normalized <= 1.0:
+        raise SearchError(
+            f"invalid persisted {field}: must be between 0.0 and 1.0"
+        )
+    if not math.isclose(
+        normalized * 10,
+        round(normalized * 10),
+        abs_tol=1e-9,
+    ):
+        raise SearchError(
+            f"invalid persisted {field}: must use increments of 0.1"
+        )
+    return round(normalized, 1)
+
+
 def ensure_search_schema(
     database_path: Path,
     *,
@@ -584,7 +603,10 @@ def get_random_paper(
                 """
             ).fetchone()
             if preference is not None:
-                year_bias = float(preference[0])
+                year_bias = _persisted_preference_value(
+                    preference[0],
+                    field="recommendation_year_bias",
+                )
 
         venue_years: dict[str, list[tuple[int, int]]] = {}
         venue_weights: dict[str, float] = {}
@@ -596,8 +618,9 @@ def get_random_paper(
                     int(candidate["candidate_count"]),
                 )
             )
-            venue_weights[venue] = float(
-                candidate["recommendation_weight"]
+            venue_weights[venue] = _persisted_preference_value(
+                candidate["recommendation_weight"],
+                field="recommendation_weight",
             )
         venue_choices = [
             (venue, venue_weights[venue])

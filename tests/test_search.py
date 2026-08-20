@@ -627,6 +627,65 @@ def test_recent_bias_includes_current_year_provisional_paper(
     assert paper["publication_status"] == "provisional"
 
 
+@pytest.mark.parametrize(
+    ("table_name", "column_name", "where_clause", "stored_value"),
+    [
+        (
+            "system_settings",
+            "recommendation_year_bias",
+            "settings_id = 1",
+            "garbage",
+        ),
+        (
+            "source_settings",
+            "recommendation_weight",
+            "source_id = 'CCS'",
+            "garbage",
+        ),
+        (
+            "system_settings",
+            "recommendation_year_bias",
+            "settings_id = 1",
+            1.1,
+        ),
+        (
+            "source_settings",
+            "recommendation_weight",
+            "source_id = 'CCS'",
+            0.25,
+        ),
+    ],
+)
+def test_random_paper_rejects_invalid_persisted_preferences(
+    tmp_path: Path,
+    table_name: str,
+    column_name: str,
+    where_clause: str,
+    stored_value: Any,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    get_system_settings(database, Path("config/venues.json"))
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            f"""
+            UPDATE {table_name}
+            SET {column_name} = ?
+            WHERE {where_clause}
+            """,
+            (stored_value,),
+        )
+    connection.close()
+
+    with pytest.raises(
+        SearchError,
+        match=f"invalid persisted {column_name}",
+    ):
+        get_random_paper(database)
+
+
 def _create_legacy_settings_schema(path: Path) -> None:
     connection = sqlite3.connect(path)
     connection.executescript(
@@ -728,6 +787,76 @@ def test_recommendation_preferences_round_trip(tmp_path: Path) -> None:
     assert by_id["NeurIPS"]["recommendation_weight"] == 0.2
     assert by_id["USENIX Security"]["recommendation_weight"] == 0.0
     assert by_id["USENIX Security"]["enabled"] is True
+
+
+def test_recommendation_update_rejects_stale_revision(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    updated = update_system_settings(
+        database,
+        config,
+        {
+            "revision": current["settings"]["revision"],
+            "recommendation_year_bias": 0.6,
+        },
+    )
+
+    with pytest.raises(SettingsError, match="changed by another request"):
+        update_system_settings(
+            database,
+            config,
+            {
+                "revision": current["settings"]["revision"],
+                "recommendation_year_bias": 0.9,
+            },
+        )
+
+    reloaded = get_system_settings(database, config)
+    assert reloaded["settings"] == updated["settings"]
+
+
+def test_recommendation_update_rolls_back_system_and_source_rows(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    current = get_system_settings(database, config)
+    weights = _recommendation_weights(current, 0.5)
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            CREATE TRIGGER reject_ccs_recommendation_update
+            BEFORE UPDATE OF recommendation_weight ON source_settings
+            WHEN NEW.source_id = 'CCS'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced source update failure');
+            END
+            """
+        )
+    connection.close()
+
+    with pytest.raises(sqlite3.IntegrityError, match="forced source"):
+        update_system_settings(
+            database,
+            config,
+            {
+                "revision": current["settings"]["revision"],
+                "recommendation_year_bias": 0.9,
+                "recommendation_weights": weights,
+            },
+        )
+
+    reloaded = get_system_settings(database, config)
+    assert reloaded["settings"]["recommendation_year_bias"] == 0.5
+    assert reloaded["settings"]["revision"] == current["settings"]["revision"]
+    assert all(
+        source["recommendation_weight"] == 1.0
+        for source in reloaded["sources"]
+    )
 
 
 @pytest.mark.parametrize(
