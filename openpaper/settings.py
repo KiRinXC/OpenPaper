@@ -225,11 +225,9 @@ def get_system_settings(
                         else True
                     ),
                     recommendation_weight=(
-                        float(
-                            selections[source.acronym][
-                                "recommendation_weight"
-                            ]
-                        )
+                        selections[source.acronym][
+                            "recommendation_weight"
+                        ]
                         if source.acronym in selections
                         else 1.0
                     ),
@@ -824,7 +822,7 @@ def _serialize_source(
     source: Venue,
     *,
     enabled: bool,
-    recommendation_weight: float,
+    recommendation_weight: Any,
     paper_count: int,
 ) -> dict[str, Any]:
     return {

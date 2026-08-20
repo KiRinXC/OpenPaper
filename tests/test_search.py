@@ -820,6 +820,31 @@ def test_recommendation_weights_reject_explicit_null(
         )
 
 
+def test_invalid_persisted_recommendation_weight_raises_settings_error(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    get_system_settings(database, config)
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            UPDATE source_settings
+            SET recommendation_weight = 'garbage'
+            WHERE source_id = 'CCS'
+            """
+        )
+    connection.close()
+
+    with pytest.raises(
+        SettingsError,
+        match="recommendation weight for CCS must be a number",
+    ):
+        get_system_settings(database, config)
+
+
 def test_settings_canonicalize_mixed_case_source_ids(
     tmp_path: Path,
 ) -> None:
