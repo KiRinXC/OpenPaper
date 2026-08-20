@@ -59,6 +59,7 @@ def ensure_system_schema(
                     data_end_mode TEXT NOT NULL
                         CHECK (data_end_mode IN ('current', 'fixed')),
                     data_end_year INTEGER,
+                    recommendation_year_bias REAL NOT NULL DEFAULT 0.5,
                     auto_metadata INTEGER NOT NULL DEFAULT 1,
                     metadata_interval_hours INTEGER NOT NULL DEFAULT 24,
                     auto_abstracts INTEGER NOT NULL DEFAULT 1,
@@ -75,6 +76,7 @@ def ensure_system_schema(
                 CREATE TABLE IF NOT EXISTS source_settings (
                     source_id TEXT PRIMARY KEY,
                     enabled INTEGER NOT NULL DEFAULT 1,
+                    recommendation_weight REAL NOT NULL DEFAULT 1.0,
                     publication_type TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -115,6 +117,34 @@ def ensure_system_schema(
                 );
                 """
             )
+            system_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(system_settings)"
+                )
+            }
+            if "recommendation_year_bias" not in system_columns:
+                connection.execute(
+                    """
+                    ALTER TABLE system_settings
+                    ADD COLUMN recommendation_year_bias REAL NOT NULL
+                    DEFAULT 0.5
+                    """
+                )
+            source_columns = {
+                row[1]
+                for row in connection.execute(
+                    "PRAGMA table_info(source_settings)"
+                )
+            }
+            if "recommendation_weight" not in source_columns:
+                connection.execute(
+                    """
+                    ALTER TABLE source_settings
+                    ADD COLUMN recommendation_weight REAL NOT NULL
+                    DEFAULT 1.0
+                    """
+                )
             now = _now()
             connection.execute(
                 """
@@ -164,9 +194,12 @@ def get_system_settings(
         if row is None:
             raise SettingsError("system settings are missing")
         selections = {
-            item["source_id"]: bool(item["enabled"])
+            item["source_id"]: item
             for item in connection.execute(
-                "SELECT source_id, enabled FROM source_settings"
+                """
+                SELECT source_id, enabled, recommendation_weight
+                FROM source_settings
+                """
             )
         }
         counts = {
@@ -185,7 +218,20 @@ def get_system_settings(
             "sources": [
                 _serialize_source(
                     source,
-                    enabled=selections.get(source.acronym, True),
+                    enabled=(
+                        bool(selections[source.acronym]["enabled"])
+                        if source.acronym in selections
+                        else True
+                    ),
+                    recommendation_weight=(
+                        float(
+                            selections[source.acronym][
+                                "recommendation_weight"
+                            ]
+                        )
+                        if source.acronym in selections
+                        else 1.0
+                    ),
                     paper_count=counts.get(source.acronym, 0),
                 )
                 for source in catalog
@@ -692,6 +738,9 @@ def _serialize_settings(row: sqlite3.Row) -> dict[str, Any]:
         "data_end_mode": row["data_end_mode"],
         "data_end_year": row["data_end_year"],
         "effective_end_year": end_year,
+        "recommendation_year_bias": float(
+            row["recommendation_year_bias"]
+        ),
         "auto_metadata": bool(row["auto_metadata"]),
         "metadata_interval_hours": int(row["metadata_interval_hours"]),
         "auto_abstracts": bool(row["auto_abstracts"]),
@@ -712,6 +761,7 @@ def _serialize_source(
     source: Venue,
     *,
     enabled: bool,
+    recommendation_weight: float,
     paper_count: int,
 ) -> dict[str, Any]:
     return {
@@ -722,6 +772,7 @@ def _serialize_source(
         "publication_type": source.publication_type,
         "dblp_slug": source.dblp_slug,
         "enabled": enabled,
+        "recommendation_weight": float(recommendation_weight),
         "paper_count": paper_count,
     }
 

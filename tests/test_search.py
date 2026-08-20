@@ -452,6 +452,76 @@ def test_random_paper_has_abstract_and_respects_settings(
     assert [venue["id"] for venue in facets["venues"]] == ["CCS"]
 
 
+def _create_legacy_settings_schema(path: Path) -> None:
+    connection = sqlite3.connect(path)
+    connection.executescript(
+        """
+        CREATE TABLE system_settings (
+            settings_id INTEGER PRIMARY KEY CHECK (settings_id = 1),
+            data_start_year INTEGER NOT NULL,
+            data_end_mode TEXT NOT NULL,
+            data_end_year INTEGER,
+            auto_metadata INTEGER NOT NULL DEFAULT 1,
+            metadata_interval_hours INTEGER NOT NULL DEFAULT 24,
+            auto_abstracts INTEGER NOT NULL DEFAULT 1,
+            abstract_retry_days INTEGER NOT NULL DEFAULT 7,
+            abstract_interval_hours INTEGER NOT NULL DEFAULT 168,
+            auto_affiliations INTEGER NOT NULL DEFAULT 1,
+            affiliation_interval_hours INTEGER NOT NULL DEFAULT 168,
+            update_hour INTEGER NOT NULL DEFAULT 3,
+            timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+            revision INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE source_settings (
+            source_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            publication_type TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO system_settings (
+            settings_id, data_start_year, data_end_mode, data_end_year,
+            updated_at
+        ) VALUES (1, 2020, 'current', NULL, '2026-01-01T00:00:00+00:00');
+        INSERT INTO source_settings (
+            source_id, enabled, publication_type, updated_at
+        ) VALUES ('CCS', 1, 'conference', '2026-01-01T00:00:00+00:00');
+        """
+    )
+    connection.commit()
+    connection.close()
+
+
+def test_recommendation_defaults_migrate_legacy_settings(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _create_legacy_settings_schema(database)
+
+    first = get_system_settings(database, Path("config/venues.json"))
+    second = get_system_settings(database, Path("config/venues.json"))
+
+    connection = sqlite3.connect(database)
+    system_columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(system_settings)")
+    }
+    source_columns = {
+        row[1]
+        for row in connection.execute("PRAGMA table_info(source_settings)")
+    }
+    connection.close()
+    assert first["settings"]["recommendation_year_bias"] == 0.5
+    assert all(
+        source["recommendation_weight"] == 1.0
+        for source in first["sources"]
+    )
+    assert second == first
+    assert "recommendation_year_bias" in system_columns
+    assert "recommendation_weight" in source_columns
+
+
 def test_settings_canonicalize_mixed_case_source_ids(
     tmp_path: Path,
 ) -> None:
