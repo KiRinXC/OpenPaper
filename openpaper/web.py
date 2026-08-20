@@ -166,10 +166,19 @@ def create_app(
 
     index_path = frontend_path / "index.html"
     if index_path.is_file():
+        frontend_root = frontend_path.resolve()
+
         @app.get("/{path:path}", include_in_schema=False)
         def frontend(path: str):
-            candidate = frontend_path / path
-            if path and candidate.is_file():
+            candidate: Path | None = None
+            if path:
+                try:
+                    resolved = (frontend_root / path).resolve()
+                    resolved.relative_to(frontend_root)
+                    candidate = resolved
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            if candidate is not None and candidate.is_file():
                 return FileResponse(candidate)
             return FileResponse(index_path)
 

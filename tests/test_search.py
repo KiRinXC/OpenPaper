@@ -1267,6 +1267,31 @@ def test_recommendation_api_validation_and_empty_result(
     )
 
 
+def test_frontend_fallback_cannot_escape_frontend_root(
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "index.html").write_text("index", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
+    client = TestClient(
+        create_app(
+            database_path=database,
+            frontend_path=frontend,
+        )
+    )
+
+    response = client.get("/%2e%2e/secret.txt")
+
+    assert response.status_code == 200
+    assert response.text == "index"
+
+
 def test_settings_ui_exposes_recommendation_sliders() -> None:
     app_source = Path("frontend/src/App.tsx").read_text(encoding="utf-8")
     type_source = Path("frontend/src/types.ts").read_text(encoding="utf-8")
