@@ -801,6 +801,25 @@ def test_recommendation_weights_reject_alias_collisions(
         )
 
 
+def test_recommendation_weights_reject_explicit_null(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    get_system_settings(database, config)
+
+    with pytest.raises(
+        SettingsError,
+        match="recommendation_weights must be an object",
+    ):
+        update_system_settings(
+            database,
+            config,
+            {"recommendation_weights": None},
+        )
+
+
 def test_settings_canonicalize_mixed_case_source_ids(
     tmp_path: Path,
 ) -> None:

@@ -344,13 +344,13 @@ def update_system_settings(
             if source["enabled"]
         }
 
-    raw_weights = payload.get("recommendation_weights")
-    if raw_weights is None:
+    if "recommendation_weights" not in payload:
         recommendation_weights = {
             source["id"]: source["recommendation_weight"]
             for source in current["sources"]
         }
     else:
+        raw_weights = payload["recommendation_weights"]
         if not isinstance(raw_weights, dict):
             raise SettingsError("recommendation_weights must be an object")
         recommendation_weights: dict[str, float] = {}
