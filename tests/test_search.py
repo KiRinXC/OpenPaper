@@ -1094,6 +1094,24 @@ def test_recommendation_api_validation_and_empty_result(
     )
 
 
+def test_settings_ui_exposes_recommendation_sliders() -> None:
+    app_source = Path("frontend/src/App.tsx").read_text(encoding="utf-8")
+    type_source = Path("frontend/src/types.ts").read_text(encoding="utf-8")
+    style_source = Path("frontend/src/styles.css").read_text(
+        encoding="utf-8"
+    )
+
+    assert "recommendation_weight: number;" in type_source
+    assert "recommendation_year_bias: number;" in type_source
+    assert "recommendation_weights: Object.fromEntries" in app_source
+    assert 'aria-labelledby="recommendation-title"' in app_source
+    assert 'type="range"' in app_source
+    assert 'step="0.1"' in app_source
+    assert "仅影响首页“随机发现”" in app_source
+    assert ".recommendation-source-groups" in style_source
+    assert ".recommendation-year" in style_source
+
+
 def test_affiliation_author_matching_preserves_dblp_suffix() -> None:
     assert normalize_person_name("Jiajun Wu 0001") == "jiajun wu"
     matches = match_authors(

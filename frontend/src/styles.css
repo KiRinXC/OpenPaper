@@ -1414,6 +1414,137 @@ a {
   font-style: normal;
 }
 
+.recommendation-heading {
+  align-items: flex-start;
+}
+
+.recommendation-heading > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.recommendation-reset {
+  display: inline-flex;
+  min-height: 44px;
+  padding: 0 9px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.recommendation-year {
+  display: grid;
+  padding: 17px 0 21px;
+  align-items: center;
+  grid-template-columns: 150px minmax(220px, 1fr) 106px;
+  gap: 20px;
+  border-block: 1px solid var(--border);
+}
+
+.recommendation-year > div:first-child,
+.recommendation-source-row > span {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.recommendation-year strong,
+.recommendation-source-row strong {
+  font-size: 13px;
+}
+
+.recommendation-year small,
+.recommendation-source-row small {
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.recommendation-slider {
+  min-width: 0;
+}
+
+.recommendation-slider input,
+.recommendation-source-row input {
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.recommendation-scale {
+  display: flex;
+  margin-top: 2px;
+  justify-content: space-between;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.recommendation-year-value,
+.recommendation-value {
+  display: inline-grid;
+  min-height: 28px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-strong);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.recommendation-source-groups {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.recommendation-source-groups fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 20px 20px 0;
+  border: 0;
+  border-right: 1px solid var(--border);
+}
+
+.recommendation-source-groups fieldset:first-child {
+  padding-left: 0;
+}
+
+.recommendation-source-groups fieldset:last-child {
+  padding-right: 0;
+  border-right: 0;
+}
+
+.recommendation-source-groups legend {
+  margin-bottom: 9px;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.recommendation-source-row {
+  display: grid;
+  min-height: 48px;
+  align-items: center;
+  grid-template-columns: minmax(82px, 1fr) minmax(90px, 1.25fr) 52px;
+  gap: 9px;
+  border-top: 1px solid var(--border);
+}
+
+.recommendation-source-row:first-of-type {
+  border-top: 0;
+}
+
+.recommendation-value {
+  width: 52px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .automation-list {
   display: grid;
   gap: 2px;
@@ -1881,6 +2012,17 @@ a {
   .settings-source-grid {
     grid-template-columns: 1fr;
   }
+
+  .recommendation-source-groups {
+    grid-template-columns: 1fr;
+  }
+
+  .recommendation-source-groups fieldset,
+  .recommendation-source-groups fieldset:first-child,
+  .recommendation-source-groups fieldset:last-child {
+    padding: 18px 0 0;
+    border-right: 0;
+  }
 }
 
 @media (max-width: 620px) {
@@ -2086,6 +2228,24 @@ a {
 
   .settings-fields label {
     width: 100%;
+  }
+
+  .recommendation-heading {
+    flex-wrap: wrap;
+  }
+
+  .recommendation-reset {
+    margin-left: 30px;
+  }
+
+  .recommendation-year {
+    grid-template-columns: 1fr;
+    gap: 11px;
+  }
+
+  .recommendation-year-value {
+    width: 106px;
+    justify-self: start;
   }
 
   .automation-setting {

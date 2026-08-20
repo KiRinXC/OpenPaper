@@ -102,6 +102,7 @@ export interface SourceSetting {
   publication_type: "conference" | "journal";
   dblp_slug: string;
   enabled: boolean;
+  recommendation_weight: number;
   paper_count: number;
 }
 
@@ -110,6 +111,7 @@ export interface SystemSettings {
   data_end_mode: "current" | "fixed";
   data_end_year: number | null;
   effective_end_year: number;
+  recommendation_year_bias: number;
   auto_metadata: boolean;
   metadata_interval_hours: number;
   auto_abstracts: boolean;

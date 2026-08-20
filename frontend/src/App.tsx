@@ -799,6 +799,27 @@ function SettingsPage() {
     setMessage(null);
   }
 
+  function setRecommendationWeight(sourceId: string, value: number) {
+    setSources((current) =>
+      current.map((source) =>
+        source.id === sourceId
+          ? { ...source, recommendation_weight: value }
+          : source,
+      ),
+    );
+    setMessage(null);
+  }
+
+  function resetRecommendationPreferences() {
+    setSetting("recommendation_year_bias", 0.5);
+    setSources((current) =>
+      current.map((source) => ({
+        ...source,
+        recommendation_weight: 1.0,
+      })),
+    );
+  }
+
   async function saveSettings(event: FormEvent) {
     event.preventDefault();
     if (!draft) return;
@@ -814,6 +835,12 @@ function SettingsPage() {
           enabled_sources: sources
             .filter((source) => source.enabled)
             .map((source) => source.id),
+          recommendation_weights: Object.fromEntries(
+            sources.map((source) => [
+              source.id,
+              source.recommendation_weight,
+            ]),
+          ),
         }),
       });
       if (!response.ok) throw new Error(await readApiError(response));
@@ -995,6 +1022,101 @@ function SettingsPage() {
                     </div>
                   </fieldset>
                 ))}
+              </div>
+            </section>
+
+            <section
+              className="settings-card recommendation-settings"
+              aria-labelledby="recommendation-title"
+            >
+              <div className="settings-card-heading recommendation-heading">
+                <SlidersHorizontal size={21} aria-hidden="true" />
+                <div>
+                  <h2 id="recommendation-title">随机发现偏好</h2>
+                  <p>
+                    仅影响首页“随机发现”；预收录论文按最新文章参与推荐。
+                  </p>
+                </div>
+                <button
+                  className="recommendation-reset"
+                  type="button"
+                  onClick={resetRecommendationPreferences}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  恢复默认
+                </button>
+              </div>
+              <div className="recommendation-year">
+                <div>
+                  <strong>年份偏好</strong>
+                  <small>0.0 偏旧 · 0.5 均衡 · 1.0 偏新</small>
+                </div>
+                <div className="recommendation-slider">
+                  <input
+                    aria-label="年份偏好"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.1"
+                    value={draft.recommendation_year_bias}
+                    onChange={(event) =>
+                      setSetting(
+                        "recommendation_year_bias",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <div className="recommendation-scale" aria-hidden="true">
+                    <span>老论文</span>
+                    <span>均衡</span>
+                    <span>新论文</span>
+                  </div>
+                </div>
+                <output className="recommendation-year-value">
+                  {draft.recommendation_year_bias.toFixed(1)} ·{" "}
+                  {yearPreferenceLabel(draft.recommendation_year_bias)}
+                </output>
+              </div>
+              <div className="recommendation-source-groups">
+                {Object.entries(groupedSources).map(
+                  ([area, areaSources]) => (
+                    <fieldset key={area}>
+                      <legend>{AREA_LABELS[area] ?? area}</legend>
+                      {areaSources.map((source) => (
+                        <label
+                          className="recommendation-source-row"
+                          key={source.id}
+                        >
+                          <span>
+                            <strong>{source.id}</strong>
+                            <small>
+                              {formatNumber(source.paper_count)} 篇
+                            </small>
+                          </span>
+                          <input
+                            aria-label={`${source.id} 推荐权重`}
+                            type="range"
+                            min="0"
+                            max="1"
+                            step="0.1"
+                            value={source.recommendation_weight}
+                            onChange={(event) =>
+                              setRecommendationWeight(
+                                source.id,
+                                Number(event.target.value),
+                              )
+                            }
+                          />
+                          <output className="recommendation-value">
+                            {source.recommendation_weight === 0
+                              ? "不推荐"
+                              : source.recommendation_weight.toFixed(1)}
+                          </output>
+                        </label>
+                      ))}
+                    </fieldset>
+                  ),
+                )}
               </div>
             </section>
 
@@ -1687,6 +1809,12 @@ function shortenAbstract(
 
 function formatNumber(value: number) {
   return new Intl.NumberFormat("zh-CN").format(value);
+}
+
+function yearPreferenceLabel(value: number) {
+  if (value < 0.5) return "偏旧";
+  if (value > 0.5) return "偏新";
+  return "均衡";
 }
 
 function formatDateTime(value: string) {
