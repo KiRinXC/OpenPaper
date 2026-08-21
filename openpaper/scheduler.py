@@ -455,25 +455,35 @@ def _execute_job(
                 env_path=env_path,
                 data_directory=data_directory,
             )
+        terminal_status = (
+            "partial"
+            if job_type == "metadata_sync"
+            and summary.get("partial") is True
+            else "completed"
+        )
         _finish_job(
             database_path,
             run_id=run_id,
             request_id=request_id,
-            status="completed",
+            status=terminal_status,
             summary=summary,
         )
         return {
             "run_id": run_id,
             "job_type": job_type,
-            "status": "completed",
+            "status": terminal_status,
             "summary": summary,
         }
     except Exception as exc:
+        failure_summary = (
+            exc.summary if isinstance(exc, MetadataSyncError) else None
+        )
         _finish_job(
             database_path,
             run_id=run_id,
             request_id=request_id,
             status="failed",
+            summary=failure_summary,
             error=str(exc),
         )
         raise

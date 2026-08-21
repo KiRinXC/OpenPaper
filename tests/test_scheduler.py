@@ -1,13 +1,20 @@
 from __future__ import annotations
 
+import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from openpaper.dblp import DblpError, upsert_authors, upsert_sqlite
-from openpaper.scheduler import MetadataSyncError, run_metadata_sync
+from openpaper.scheduler import (
+    MetadataSyncError,
+    _job_is_due,
+    run_job_once,
+    run_metadata_sync,
+)
 from openpaper.settings import get_system_settings, update_system_settings
 
 
@@ -308,3 +315,113 @@ def test_metadata_sync_upsert_failure_remains_fatal(
             CONFIG_PATH,
             data_directory=tmp_path,
         )
+
+
+@patch("openpaper.scheduler.run_metadata_sync")
+def test_metadata_job_executor_persists_partial_status(
+    run_metadata_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    run_metadata_mock.return_value = {
+        "partial": True,
+        "errors": [{"stage": "dblp", "message": "unavailable"}],
+    }
+
+    result = run_job_once(
+        database,
+        CONFIG_PATH,
+        job_type="metadata_sync",
+        data_directory=tmp_path,
+    )
+
+    connection = sqlite3.connect(database)
+    row = connection.execute(
+        "SELECT status, error, summary_json FROM job_runs"
+    ).fetchone()
+    connection.close()
+
+    assert result["status"] == "partial"
+    assert row[0] == "partial"
+    assert row[1] is None
+    assert json.loads(row[2])["partial"] is True
+
+
+@patch("openpaper.scheduler.run_metadata_sync")
+def test_metadata_job_executor_persists_failed_summary(
+    run_metadata_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    summary = {
+        "partial": False,
+        "errors": [{"stage": "dblp", "message": "unavailable"}],
+    }
+    run_metadata_mock.side_effect = MetadataSyncError(
+        "all applicable metadata sources failed",
+        summary,
+    )
+
+    with pytest.raises(MetadataSyncError):
+        run_job_once(
+            database,
+            CONFIG_PATH,
+            job_type="metadata_sync",
+            data_directory=tmp_path,
+        )
+
+    connection = sqlite3.connect(database)
+    row = connection.execute(
+        "SELECT status, error, summary_json FROM job_runs"
+    ).fetchone()
+    connection.close()
+
+    assert row[0] == "failed"
+    assert row[1] == "all applicable metadata sources failed"
+    assert json.loads(row[2]) == summary
+
+
+def test_partial_metadata_job_uses_normal_scheduling_interval(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    completed_at = (
+        datetime.now(timezone.utc) - timedelta(hours=7)
+    ).isoformat()
+    connection = sqlite3.connect(database)
+    connection.execute(
+        """
+        INSERT INTO job_runs (
+            run_id, job_type, trigger_type, status, started_at, completed_at
+        ) VALUES ('partial-run', 'metadata_sync', 'scheduled', ?, ?, ?)
+        """,
+        ("partial", completed_at, completed_at),
+    )
+    connection.commit()
+    connection.close()
+
+    local_now = datetime(2026, 7, 27, 12, 0, tzinfo=timezone.utc)
+    assert not _job_is_due(
+        database,
+        job_type="metadata_sync",
+        interval_hours=24,
+        local_now=local_now,
+        update_hour=3,
+    )
+
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "UPDATE job_runs SET status = 'failed' WHERE run_id = 'partial-run'"
+    )
+    connection.commit()
+    connection.close()
+    assert _job_is_due(
+        database,
+        job_type="metadata_sync",
+        interval_hours=24,
+        local_now=local_now,
+        update_hour=3,
+    )
