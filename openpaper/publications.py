@@ -749,6 +749,91 @@ def parse_ccs_accepted_papers(
     return list(records.values())
 
 
+def parse_ccs_accepted_papers_html(
+    text: str,
+    *,
+    base_url: str,
+    year: int,
+) -> list[dict[str, Any]]:
+    parser = _CcsAcceptedPapersHtmlParser(base_url=base_url, year=year)
+    parser.feed(text)
+    parser.close()
+    return parser.records
+
+
+def fetch_icml_schedule_records(
+    source: PrepublicationSource,
+    *,
+    year: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    urls = source.render_urls(year)
+    if len(urls) < 2:
+        raise PublicationSourceError(
+            "ICML schedule source requires schedule and abstract URLs"
+        )
+    errors: list[dict[str, str]] = []
+    try:
+        schedule_text = _request_text(urls[0])
+    except PublicationSourceError as exc:
+        return [], [{"url": urls[0], "error": str(exc)}]
+    try:
+        abstracts_text = _request_text(urls[1])
+    except PublicationSourceError as exc:
+        errors.append({"url": urls[1], "error": str(exc)})
+        abstracts_text = "{}"
+    try:
+        records = parse_icml_schedule(
+            schedule_text,
+            abstracts_text,
+            base_url=urls[0],
+            year=year,
+        )
+    except PublicationSourceError as exc:
+        return [], [{"url": urls[0], "error": str(exc)}]
+    if not records and not errors:
+        errors.append(
+            {"url": urls[0], "error": "ICML schedule returned no papers"}
+        )
+    return records, errors
+
+
+def parse_icml_schedule(
+    schedule_text: str,
+    abstracts_text: str,
+    *,
+    base_url: str,
+    year: int,
+) -> list[dict[str, Any]]:
+    try:
+        abstracts = json.loads(abstracts_text or "{}")
+    except json.JSONDecodeError as exc:
+        raise PublicationSourceError(
+            "ICML abstracts JSON is invalid"
+        ) from exc
+    if not isinstance(abstracts, dict):
+        raise PublicationSourceError("ICML abstracts JSON has an invalid root")
+    parser = _IcmlScheduleParser(year=year)
+    parser.feed(schedule_text)
+    parser.close()
+    records = []
+    for card in parser.cards:
+        source_id = card["source_id"]
+        record = {
+            "source_id": source_id,
+            "title": card["title"],
+            "authors": [
+                {"name": name, "affiliations": []}
+                for name in _split_icml_authors(card["authors"])
+            ],
+            "abstract": normalize_abstract_text(abstracts.get(source_id)),
+            "year": year,
+            "url": f"https://icml.cc/virtual/{year}/poster/{source_id}",
+            "track": card["track"],
+        }
+        records.append(record)
+    return records
+
+
 def parse_ndss_accepted_papers(
     text: str,
     *,
@@ -808,13 +893,19 @@ def _sync_one_source(
         str,
         Callable[..., list[dict[str, Any]]],
     ] = {
+        "ccs_accepted_papers_html": parse_ccs_accepted_papers_html,
         "ieee_sp_accepted_papers": parse_ieee_sp_accepted_papers,
         "ccs_accepted_papers": parse_ccs_accepted_papers,
         "ndss_accepted_papers": parse_ndss_accepted_papers,
         "architecture_program": parse_architecture_program,
         "researchr_main_track": parse_researchr_main_track,
     }
-    if source.adapter == "usenix_accepted_papers":
+    if source.adapter == "icml_schedule":
+        records, errors = fetch_icml_schedule_records(
+            source,
+            year=year,
+        )
+    elif source.adapter == "usenix_accepted_papers":
         records, errors = fetch_usenix_accepted_records(
             source,
             year=year,
@@ -1552,6 +1643,209 @@ class _VoidSafeHtmlParser(HTMLParser):
         attrs: list[tuple[str, str | None]],
     ) -> None:
         self.handle_starttag(tag, attrs)
+
+
+class _CcsAcceptedPapersHtmlParser(_VoidSafeHtmlParser):
+    def __init__(self, *, base_url: str, year: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.year = year
+        self.records: list[dict[str, Any]] = []
+        self._table_depth = 0
+        self._row_depth = 0
+        self._cell_depth = 0
+        self._cell_buffer: list[str] = []
+        self._cells: list[str] = []
+        self._track = "First Cycle"
+        self._heading_depth = 0
+        self._heading_buffer: list[str] = []
+
+    def handle_starttag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        tag = tag.casefold()
+        attributes = dict(attrs)
+        if self._heading_depth:
+            if tag not in _VOID_ELEMENTS:
+                self._heading_depth += 1
+            return
+        if tag == "h3" and not self._table_depth:
+            self._heading_depth = 1
+            self._heading_buffer = []
+            return
+        if self._cell_depth:
+            if tag == "br":
+                self._cell_buffer.append("\n")
+            elif tag not in _VOID_ELEMENTS:
+                self._cell_depth += 1
+            return
+        if self._row_depth:
+            if tag in {"td", "th"}:
+                self._cell_depth = 1
+                self._cell_buffer = []
+            elif tag not in _VOID_ELEMENTS:
+                self._row_depth += 1
+            return
+        classes = set(str(attributes.get("class") or "").split())
+        if tag == "table" and "accepted-papers-table" in classes:
+            self._table_depth = 1
+        elif self._table_depth and tag == "tr":
+            self._row_depth = 1
+            self._cells = []
+        elif self._table_depth and tag not in _VOID_ELEMENTS:
+            self._table_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.casefold()
+        if self._heading_depth:
+            self._heading_depth -= 1
+            if self._heading_depth == 0:
+                heading = " ".join(" ".join(self._heading_buffer).split())
+                if heading:
+                    self._track = heading
+                self._heading_buffer = []
+            return
+        if self._cell_depth:
+            if tag in {"td", "th"}:
+                self._cell_depth = 0
+                self._cells.append("".join(self._cell_buffer))
+                self._cell_buffer = []
+            else:
+                self._cell_depth -= 1
+            return
+        if not self._row_depth:
+            return
+        if tag == "tr":
+            self._row_depth = 0
+            if len(self._cells) >= 2 and self._cells[0].strip().casefold() != "title":
+                self._finish_row(self._cells[0], self._cells[1])
+            self._cells = []
+        elif self._table_depth > 1:
+            self._table_depth -= 1
+        elif tag == "table":
+            self._table_depth = 0
+
+    def handle_data(self, data: str) -> None:
+        if self._heading_depth:
+            self._heading_buffer.append(data)
+        elif self._cell_depth:
+            self._cell_buffer.append(data)
+
+    def _finish_row(self, raw_title: str, raw_authors: str) -> None:
+        title = " ".join(raw_title.split())
+        if not title:
+            return
+        authors = []
+        for line in raw_authors.splitlines():
+            value = " ".join(line.split())
+            if not value:
+                continue
+            name, affiliation = _terminal_parenthetical(value)
+            authors.append(
+                {
+                    "name": name,
+                    "affiliations": [affiliation] if affiliation else [],
+                }
+            )
+        source_id = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
+        self.records.append(
+            {
+                "source_id": source_id or _title_source_id(self.year, title),
+                "title": title,
+                "authors": authors,
+                "year": self.year,
+                "url": f"{self.base_url}#{source_id}",
+                "track": self._track,
+            }
+        )
+
+
+class _IcmlScheduleParser(_VoidSafeHtmlParser):
+    def __init__(self, *, year: int) -> None:
+        super().__init__(convert_charrefs=True)
+        self.year = year
+        self.cards: list[dict[str, str]] = []
+        self._card_depth = 0
+        self._card: dict[str, str] | None = None
+        self._capture: str | None = None
+        self._capture_depth = 0
+        self._buffer: list[str] = []
+
+    def handle_starttag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        tag = tag.casefold()
+        attributes = dict(attrs)
+        classes = set(str(attributes.get("class") or "").split())
+        if self._card is None:
+            if tag == "div" and "maincard" in classes:
+                match = re.search(
+                    r"^maincard_(?P<id>\d+)$",
+                    str(attributes.get("id") or ""),
+                )
+                if match:
+                    self._card = {
+                        "source_id": match.group("id"),
+                        "title": "",
+                        "authors": "",
+                        "track": "Poster",
+                    }
+                    self._card_depth = 1
+            return
+        if self._capture is not None:
+            if tag not in _VOID_ELEMENTS:
+                self._capture_depth += 1
+            return
+        if tag == "div" and "maincardBody" in classes:
+            self._capture = "title"
+            self._capture_depth = 1
+            self._buffer = []
+        elif tag == "div" and "maincardFooter" in classes:
+            self._capture = "authors"
+            self._capture_depth = 1
+            self._buffer = []
+        elif tag not in _VOID_ELEMENTS:
+            self._card_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.casefold()
+        if self._card is None:
+            return
+        if self._capture is not None:
+            if tag in _VOID_ELEMENTS:
+                return
+            self._capture_depth -= 1
+            if self._capture_depth == 0:
+                value = " ".join(" ".join(self._buffer).split())
+                self._card[self._capture] = value
+                self._capture = None
+                self._buffer = []
+            return
+        if tag not in _VOID_ELEMENTS:
+            self._card_depth -= 1
+            if self._card_depth == 0:
+                if self._card["title"]:
+                    self.cards.append(self._card)
+                self._card = None
+
+    def handle_data(self, data: str) -> None:
+        if self._capture is not None:
+            self._buffer.append(data)
+
+
+def _split_icml_authors(value: str) -> list[str]:
+    return [
+        name
+        for name in (
+            " ".join(part.split())
+            for part in re.split(r"\s*(?:\?|\u2022|•)\s*", value)
+        )
+        if name
+    ]
 
 
 class _ProceedingsIndexParser(_VoidSafeHtmlParser):
@@ -2574,7 +2868,11 @@ def _split_author_names(value: str) -> list[str]:
 
 def _usenix_cycle(url: str) -> str | None:
     match = re.search(r"/cycle(?P<cycle>\d+)-accepted-papers", url)
-    return f"Cycle {match.group('cycle')}" if match else None
+    if match:
+        return f"Cycle {match.group('cycle')}"
+    if "/technical-sessions" in url:
+        return "Technical Sessions"
+    return None
 
 
 def _now() -> str:

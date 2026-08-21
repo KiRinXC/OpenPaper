@@ -9,6 +9,8 @@ from openpaper.publications import (
     parse_aaai_issue_links,
     parse_architecture_program,
     parse_ccs_accepted_papers,
+    parse_ccs_accepted_papers_html,
+    parse_icml_schedule,
     parse_ieee_sp_accepted_papers,
     parse_ndss_accepted_papers,
     parse_ojs_issue,
@@ -41,6 +43,33 @@ USENIX_HTML = """
   </div>
 </article>
 """
+
+CCS_HTML = """
+<table class="accepted-papers-table">
+  <tr><th>Title</th><th>Author</th></tr>
+  <tr>
+    <td>Secure Table Example</td>
+    <td>Alice Example (Example University)<br />
+        Bob Example (Example Labs)</td>
+  </tr>
+</table>
+"""
+
+ICML_SCHEDULE_HTML = """
+<div class="showDetailBtn">
+  <div class="maincard narrower poster" id="maincard_66575">
+    <div class="maincardBody">A Vision Paper</div>
+    <div class="maincardFooter">Alice Example ? Bob Example</div>
+    <span class="nowrap">
+      [<a href="https://openreview.net/forum?id=example" title="OpenReview">
+        <i class="fas fa-link" aria-hidden="true"></i> OpenReview
+      </a>]&nbsp;
+    </span>
+  </div>
+</div>
+"""
+
+ICML_ABSTRACTS_JSON = '{"66575": "An ICML abstract."}'
 
 
 def _usenix_venue():
@@ -106,6 +135,71 @@ def test_usenix_accepted_page_parser_maps_authors_and_affiliations() -> None:
             "name": "Carol Example",
             "affiliations": ["Another University"],
         },
+    ]
+
+
+def test_usenix_technical_sessions_parser_labels_canonical_track() -> None:
+    records = parse_usenix_accepted_papers(
+        USENIX_HTML,
+        base_url=(
+            "https://www.usenix.org/conference/"
+            "usenixsecurity26/technical-sessions"
+        ),
+        year=2026,
+    )
+
+    assert records[0]["track"] == "Technical Sessions"
+
+
+def test_ccs_html_parser_maps_title_authors_and_affiliations() -> None:
+    records = parse_ccs_accepted_papers_html(
+        CCS_HTML,
+        base_url="https://www.sigsac.org/ccs/CCS2026/program/accepted-papers.html",
+        year=2026,
+    )
+
+    assert records == [
+        {
+            "source_id": "secure-table-example",
+            "title": "Secure Table Example",
+            "authors": [
+                {
+                    "name": "Alice Example",
+                    "affiliations": ["Example University"],
+                },
+                {
+                    "name": "Bob Example",
+                    "affiliations": ["Example Labs"],
+                },
+            ],
+            "year": 2026,
+            "url": "https://www.sigsac.org/ccs/CCS2026/program/accepted-papers.html#secure-table-example",
+            "track": "First Cycle",
+        }
+    ]
+
+
+def test_icml_schedule_parser_merges_abstract_json() -> None:
+    records = parse_icml_schedule(
+        ICML_SCHEDULE_HTML,
+        ICML_ABSTRACTS_JSON,
+        base_url="https://icml.cc/Conferences/2026/Schedule?type=Poster",
+        year=2026,
+    )
+
+    assert records == [
+        {
+            "source_id": "66575",
+            "title": "A Vision Paper",
+            "authors": [
+                {"name": "Alice Example", "affiliations": []},
+                {"name": "Bob Example", "affiliations": []},
+            ],
+            "abstract": "An ICML abstract.",
+            "year": 2026,
+            "url": "https://icml.cc/virtual/2026/poster/66575",
+            "track": "Poster",
+        }
     ]
 
 

@@ -22,6 +22,8 @@ SUPPORTED_PREPUBLICATION_ADAPTERS = frozenset(
         "aaai_ojs",
         "architecture_program",
         "ccs_accepted_papers",
+        "ccs_accepted_papers_html",
+        "icml_schedule",
         "ieee_sp_accepted_papers",
         "ndss_accepted_papers",
         "pmlr_icml",

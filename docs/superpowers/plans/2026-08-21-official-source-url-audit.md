@@ -70,8 +70,9 @@ https://icml.cc/Conferences/{year}/Schedule?type=Poster
 https://icml.cc/static/virtual/data/icml-{year}-abstracts.json
 ```
 
-Leave NeurIPS unchanged because its 2026 official accepted list and abstract
-data are currently empty.
+Configure NeurIPS against its current official accepted-papers page. Its 2026
+page currently reports no accepted papers, so the source may legitimately
+return zero records until publication.
 
 - [ ] **Step 2: Add the CCS HTML adapter**
 

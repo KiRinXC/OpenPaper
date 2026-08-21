@@ -16,7 +16,7 @@
           "source_id": "neurips_proceedings",
           "adapter": "proceedings_index",
           "url_templates": [
-            "https://papers.neurips.cc/paper/{year}"
+            "https://neurips.cc/Conferences/{year}/AcceptedPapersInitial"
           ],
           "start_year": 2026
         }
@@ -34,9 +34,10 @@
       "prepublication_sources": [
         {
           "source_id": "pmlr",
-          "adapter": "pmlr_icml",
+          "adapter": "icml_schedule",
           "url_templates": [
-            "https://proceedings.mlr.press/"
+            "https://icml.cc/Conferences/{year}/Schedule?type=Poster",
+            "https://icml.cc/static/virtual/data/icml-{year}-abstracts.json"
           ],
           "start_year": 2026
         }
@@ -115,9 +116,9 @@
       "prepublication_sources": [
         {
           "source_id": "ccs_prepublication",
-          "adapter": "ccs_accepted_papers",
+          "adapter": "ccs_accepted_papers_html",
           "url_templates": [
-            "https://www.sigsac.org/ccs/CCS{year}/assets/accepted-papers.json"
+            "https://www.sigsac.org/ccs/CCS{year}/program/accepted-papers.html"
           ],
           "start_year": 2026
         }
@@ -137,9 +138,7 @@
           "source_id": "usenix_prepublication",
           "adapter": "usenix_accepted_papers",
           "url_templates": [
-            "https://www.usenix.org/conference/usenixsecurity{year_short}/cycle1-accepted-papers",
-            "https://www.usenix.org/conference/usenixsecurity{year_short}/cycle2-accepted-papers",
-            "https://www.usenix.org/conference/usenixsecurity{year_short}/accepted-papers"
+            "https://www.usenix.org/conference/usenixsecurity{year_short}/technical-sessions"
           ],
           "start_year": 2026
         }

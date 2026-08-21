@@ -34,6 +34,16 @@ The obsolete Cycle 2 and generic accepted-papers URLs are removed. The
 Technical Sessions page contains both cycles and the complete author and
 abstract fields used by the existing USENIX parser.
 
+The obsolete NeurIPS proceedings URL is replaced with the current official
+accepted-papers page:
+
+```text
+https://neurips.cc/Conferences/{year}/AcceptedPapersInitial
+```
+
+The NeurIPS 2026 page currently reports zero accepted papers, so a zero-record
+source result is expected until the conference publishes its list.
+
 ## Data Flow
 
 1. Stop the WSL `web` and `worker` containers while retaining
