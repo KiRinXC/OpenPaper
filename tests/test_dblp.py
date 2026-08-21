@@ -4,14 +4,18 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
+from unittest.mock import patch
 
 from openpaper.dblp import (
+    DblpError,
     _upsert_sqlite,
     build_authors_query,
     build_summary,
     build_year_query,
     classify_paper_scope,
+    fetch_sparql_json,
     parse_author_results,
     parse_sparql_results,
     upsert_authors,
@@ -30,6 +34,27 @@ def binding(value: str) -> dict[str, str]:
 class DblpTests(unittest.TestCase):
     def setUp(self) -> None:
         _, self.venues = load_venue_config(CONFIG_PATH)
+
+    @patch("openpaper.dblp.time.sleep")
+    @patch("openpaper.dblp.urllib.request.urlopen")
+    def test_truncated_sparql_response_retries_then_raises_dblp_error(
+        self,
+        urlopen_mock,
+        sleep_mock,
+    ) -> None:
+        urlopen_mock.side_effect = [
+            IncompleteRead(b"partial", 12),
+            IncompleteRead(b"partial", 12),
+        ]
+
+        with self.assertRaisesRegex(
+            DblpError,
+            "DBLP SPARQL request failed after 2 attempts",
+        ):
+            fetch_sparql_json("SELECT * WHERE {}", attempts=2)
+
+        self.assertEqual(urlopen_mock.call_count, 2)
+        sleep_mock.assert_called_once()
 
     def test_query_filters_inproceedings_streams_and_year(self) -> None:
         query = build_year_query(self.venues, 2024)

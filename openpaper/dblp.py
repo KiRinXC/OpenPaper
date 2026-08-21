@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -182,7 +183,12 @@ def fetch_sparql_json(
                 ) from exc
             retry_after = exc.headers.get("Retry-After")
             delay = _retry_delay(attempt, retry_after)
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            json.JSONDecodeError,
+            IncompleteRead,
+        ) as exc:
             if attempt == attempts:
                 raise DblpError(
                     f"DBLP SPARQL request failed after {attempts} attempts: {exc}"
