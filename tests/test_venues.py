@@ -65,7 +65,35 @@ class VenueConfigTests(unittest.TestCase):
             usenix.prepublication_sources[0].render_urls(2026)[0],
             (
                 "https://www.usenix.org/conference/"
-                "usenixsecurity26/cycle1-accepted-papers"
+                "usenixsecurity26/technical-sessions"
+            ),
+        )
+        neurips = next(
+            venue for venue in venues if venue.acronym == "NeurIPS"
+        )
+        self.assertEqual(
+            neurips.prepublication_sources[0].render_urls(2026)[0],
+            "https://neurips.cc/Conferences/2026/AcceptedPapersInitial",
+        )
+        ccs = next(venue for venue in venues if venue.acronym == "CCS")
+        self.assertEqual(
+            ccs.prepublication_sources[0].adapter,
+            "ccs_accepted_papers_html",
+        )
+        self.assertEqual(
+            ccs.prepublication_sources[0].render_urls(2026)[0],
+            "https://www.sigsac.org/ccs/CCS2026/program/accepted-papers.html",
+        )
+        icml = next(venue for venue in venues if venue.acronym == "ICML")
+        self.assertEqual(
+            icml.prepublication_sources[0].adapter,
+            "icml_schedule",
+        )
+        self.assertEqual(
+            icml.prepublication_sources[0].render_urls(2026),
+            (
+                "https://icml.cc/Conferences/2026/Schedule?type=Poster",
+                "https://icml.cc/static/virtual/data/icml-2026-abstracts.json",
             ),
         )
         self.assertTrue(
@@ -80,10 +108,10 @@ class VenueConfigTests(unittest.TestCase):
             {
                 "aaai_ojs",
                 "architecture_program",
-                "ccs_accepted_papers",
+                "ccs_accepted_papers_html",
                 "ieee_sp_accepted_papers",
                 "ndss_accepted_papers",
-                "pmlr_icml",
+                "icml_schedule",
                 "proceedings_index",
                 "researchr_main_track",
                 "usenix_accepted_papers",
