@@ -1113,6 +1113,58 @@ def test_daily_update_digest_uses_today_job_results(
     assert affiliation["has_new"] is True
 
 
+def test_daily_update_digest_reports_partial_metadata_result(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    get_system_settings(database, config)
+    now = datetime(2026, 7, 27, 2, 0, tzinfo=timezone.utc)
+    connection = sqlite3.connect(database)
+    connection.execute(
+        """
+        INSERT INTO job_runs (
+            run_id, job_type, trigger_type, status, started_at,
+            completed_at, summary_json
+        ) VALUES (
+            'metadata-partial', 'metadata_sync', 'scheduled', 'partial',
+            '2026-07-27T00:00:00+00:00',
+            '2026-07-27T00:10:00+00:00', ?
+        )
+        """,
+        (json.dumps({"new_papers": 3}),),
+    )
+    connection.commit()
+    connection.close()
+
+    digest = get_daily_update_digest(database, config, now=now)
+    metadata = {
+        item["job_type"]: item for item in digest["items"]
+    }["metadata_sync"]
+    assert metadata["state"] == "partial"
+    assert metadata["new_count"] == 3
+    assert metadata["has_new"] is True
+    assert metadata["message"] == "发现 3 篇新论文，部分来源同步失败"
+
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "UPDATE job_runs SET summary_json = ? WHERE run_id = 'metadata-partial'",
+        (json.dumps({"new_papers": 0}),),
+    )
+    connection.commit()
+    connection.close()
+
+    digest = get_daily_update_digest(database, config, now=now)
+    metadata = {
+        item["job_type"]: item for item in digest["items"]
+    }["metadata_sync"]
+    assert metadata["state"] == "partial"
+    assert metadata["new_count"] == 0
+    assert metadata["has_new"] is False
+    assert metadata["message"] == "未发现新论文，部分来源同步失败"
+
+
 def test_search_index_update_trigger(tmp_path: Path) -> None:
     database = tmp_path / "papers.sqlite3"
     _create_database(database)

@@ -130,11 +130,17 @@ export interface SettingsResponse {
   sources: SourceSetting[];
 }
 
+export type JobRunStatus =
+  | "running"
+  | "completed"
+  | "partial"
+  | "failed";
+
 export interface JobRun {
   run_id: string;
   job_type: string;
   trigger_type: string;
-  status: string;
+  status: JobRunStatus;
   started_at: string;
   completed_at: string | null;
   summary: Record<string, unknown> | null;
@@ -157,6 +163,7 @@ export type DailyUpdateState =
   | "not_run"
   | "queued"
   | "running"
+  | "partial"
   | "failed";
 
 export interface DailyUpdateItem {

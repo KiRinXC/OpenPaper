@@ -39,6 +39,7 @@ import type {
   DailyUpdateState,
   Facets,
   JobsResponse,
+  JobRunStatus,
   Paper,
   SearchMode,
   SearchResponse,
@@ -189,6 +190,7 @@ function DailyUpdateRow({ item }: { item: DailyUpdateItem }) {
     not_run: "未执行",
     queued: "排队中",
     running: "进行中",
+    partial: "部分成功",
     failed: "失败",
   };
   const icon =
@@ -1236,7 +1238,7 @@ function SettingsPage() {
                     <time dateTime={run.started_at}>
                       {formatDateTime(run.started_at)}
                     </time>
-                    <em>{run.status === "completed" ? "成功" : "失败"}</em>
+                    <em>{jobStatusLabel(run.status)}</em>
                   </div>
                 ))}
                 {jobs.runs.length === 0 && <p>暂无自动任务记录。</p>}
@@ -1841,6 +1843,15 @@ function jobLabel(value: string) {
       affiliation_sync: "机构补全",
     }[value] || value
   );
+}
+
+function jobStatusLabel(status: JobRunStatus) {
+  return {
+    running: "进行中",
+    completed: "成功",
+    partial: "部分成功",
+    failed: "失败",
+  }[status];
 }
 
 async function readApiError(response: Response): Promise<string> {

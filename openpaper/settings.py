@@ -661,13 +661,21 @@ def _daily_digest_item(
                     message="执行失败，可在设置中重试",
                     run=run,
                 )
-            if run["status"] == "completed":
+            if run["status"] in {"completed", "partial"}:
                 summary = _parse_json(run["summary_json"])
                 count, message = _digest_result(job_type, summary)
+                if run["status"] == "partial":
+                    if job_type == "metadata_sync" and count == 0:
+                        message = "未发现新论文"
+                    message = f"{message}，部分来源同步失败"
                 return _digest_item(
                     job_type,
                     label,
-                    state="new" if count > 0 else "none",
+                    state=(
+                        "partial"
+                        if run["status"] == "partial"
+                        else ("new" if count > 0 else "none")
+                    ),
                     message=message,
                     run=run,
                     new_count=count,

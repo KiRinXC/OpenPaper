@@ -21,6 +21,8 @@
   --focus: #2d7d76;
   --mark: #f3dd91;
   --danger: #a43b32;
+  --warning: #956b14;
+  --warning-soft: #f7edc8;
   --shadow: 0 8px 24px rgb(34 50 46 / 7%);
   --radius-sm: 8px;
   --radius-md: 14px;
@@ -1684,7 +1686,7 @@ a {
   display: grid;
   min-height: 42px;
   align-items: center;
-  grid-template-columns: 10px minmax(140px, 1fr) auto 40px;
+  grid-template-columns: 10px minmax(140px, 1fr) auto 68px;
   gap: 9px;
   border-top: 1px solid var(--border);
   font-size: 12px;
@@ -1696,6 +1698,11 @@ a {
   font-style: normal;
 }
 
+.job-history em {
+  min-width: 56px;
+  text-align: right;
+}
+
 .job-status {
   width: 7px;
   height: 7px;
@@ -1705,6 +1712,14 @@ a {
 
 .job-status.is-completed {
   background: var(--accent);
+}
+
+.job-status.is-running {
+  background: var(--text-faint);
+}
+
+.job-status.is-partial {
+  background: var(--warning);
 }
 
 .settings-save-bar {
@@ -1909,6 +1924,12 @@ a {
   border-color: color-mix(in srgb, var(--danger) 42%, var(--border));
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
   color: var(--danger);
+}
+
+.daily-update-state.is-partial {
+  border-color: color-mix(in srgb, var(--warning) 50%, var(--border));
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .daily-update-link {
