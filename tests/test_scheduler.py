@@ -4,8 +4,10 @@ import sqlite3
 from pathlib import Path
 from unittest.mock import patch
 
-from openpaper.dblp import upsert_sqlite
-from openpaper.scheduler import run_metadata_sync
+import pytest
+
+from openpaper.dblp import DblpError, upsert_authors, upsert_sqlite
+from openpaper.scheduler import MetadataSyncError, run_metadata_sync
 from openpaper.settings import get_system_settings, update_system_settings
 
 
@@ -37,6 +39,45 @@ def _paper(key: str, title: str) -> dict[str, object]:
         "metadata_source": "dblp",
         "is_in_scope": 1,
         "scope_reason": "main_proceedings",
+    }
+
+
+def _configure_years(database: Path, start: int, end: int) -> None:
+    upsert_sqlite(database, [_paper("conf/asplos/Existing26", "Existing")])
+    upsert_authors(database, {})
+    current = get_system_settings(database, CONFIG_PATH)
+    update_system_settings(
+        database,
+        CONFIG_PATH,
+        {
+            "revision": current["settings"]["revision"],
+            "data_start_year": start,
+            "data_end_mode": "fixed",
+            "data_end_year": end,
+            "enabled_sources": ["ASPLOS"],
+        },
+    )
+
+
+def _prepublication_report(*, failed: bool = False) -> dict[str, object]:
+    errors = (
+        [{"url": "https://example.test/program", "error": "source unavailable"}]
+        if failed
+        else []
+    )
+    return {
+        "runs": [
+            {
+                "venue": "ASPLOS",
+                "source": "asplos_program",
+                "inserted_keys": [],
+                "errors": errors,
+            }
+        ],
+        "fetched": 0,
+        "inserted": 0,
+        "updated": 0,
+        "errors": errors,
     }
 
 
@@ -128,3 +169,142 @@ def test_metadata_sync_only_fetches_authors_for_new_papers(
         ("conf/asplos/New26", 1),
     ]
     request_job_mock.assert_called_once_with(database, "abstract_retry")
+
+
+@patch("openpaper.scheduler.sync_prepublication_sources")
+@patch("openpaper.scheduler.fetch_year")
+def test_metadata_sync_continues_after_dblp_failure(
+    fetch_year_mock,
+    prepublication_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2025, 2026)
+    fetch_year_mock.side_effect = [DblpError("DBLP unavailable"), []]
+    prepublication_mock.side_effect = (
+        lambda *_args, **_kwargs: _prepublication_report()
+    )
+
+    result = run_metadata_sync(
+        database,
+        CONFIG_PATH,
+        data_directory=tmp_path,
+    )
+
+    assert prepublication_mock.call_count == 2
+    assert result["partial"] is True
+    assert result["by_year"]["2025"]["dblp"]["status"] == "failed"
+    assert result["by_year"]["2025"]["prepublication"]["status"] == (
+        "completed"
+    )
+    assert result["errors"] == [
+        {
+            "year": 2025,
+            "stage": "dblp",
+            "source": "DBLP",
+            "message": "DBLP unavailable",
+        }
+    ]
+
+
+@patch("openpaper.scheduler.sync_prepublication_sources")
+@patch("openpaper.scheduler.fetch_year_authors")
+@patch("openpaper.scheduler.fetch_year")
+def test_metadata_sync_author_failure_preserves_papers_and_prepublication(
+    fetch_year_mock,
+    fetch_authors_mock,
+    prepublication_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    new = _paper("conf/asplos/New26", "New paper")
+    fetch_year_mock.return_value = [new]
+    fetch_authors_mock.side_effect = DblpError("authors unavailable")
+    prepublication_mock.side_effect = (
+        lambda *_args, **_kwargs: _prepublication_report()
+    )
+
+    result = run_metadata_sync(
+        database,
+        CONFIG_PATH,
+        data_directory=tmp_path,
+    )
+
+    connection = sqlite3.connect(database)
+    paper_exists = connection.execute(
+        "SELECT 1 FROM papers WHERE dblp_key = ?",
+        (new["dblp_key"],),
+    ).fetchone()
+    connection.close()
+
+    assert paper_exists == (1,)
+    assert prepublication_mock.call_count == 1
+    assert result["partial"] is True
+    assert result["by_year"]["2026"]["authors"]["status"] == "failed"
+    assert result["errors"] == [
+        {
+            "year": 2026,
+            "stage": "authors",
+            "source": "DBLP",
+            "message": "authors unavailable",
+        }
+    ]
+
+
+@patch("openpaper.scheduler.sync_prepublication_sources")
+@patch("openpaper.scheduler.fetch_year")
+def test_metadata_sync_raises_when_all_sources_fail(
+    fetch_year_mock,
+    prepublication_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    fetch_year_mock.side_effect = DblpError("DBLP unavailable")
+    prepublication_mock.return_value = _prepublication_report(failed=True)
+
+    with pytest.raises(MetadataSyncError) as caught:
+        run_metadata_sync(
+            database,
+            CONFIG_PATH,
+            data_directory=tmp_path,
+        )
+
+    assert caught.value.summary["partial"] is False
+    assert caught.value.summary["errors"] == [
+        {
+            "year": 2026,
+            "stage": "dblp",
+            "source": "DBLP",
+            "message": "DBLP unavailable",
+        },
+        {
+            "year": 2026,
+            "stage": "prepublication",
+            "venue": "ASPLOS",
+            "source": "asplos_program",
+            "url": "https://example.test/program",
+            "message": "source unavailable",
+        },
+    ]
+
+
+@patch("openpaper.scheduler.upsert_sqlite")
+@patch("openpaper.scheduler.fetch_year")
+def test_metadata_sync_upsert_failure_remains_fatal(
+    fetch_year_mock,
+    upsert_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    fetch_year_mock.return_value = [_paper("conf/asplos/New26", "New")]
+    upsert_mock.side_effect = sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        run_metadata_sync(
+            database,
+            CONFIG_PATH,
+            data_directory=tmp_path,
+        )

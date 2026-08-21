@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from openpaper.affiliations import enrich_affiliations
 from openpaper.dblp import (
+    DblpError,
     fetch_year,
     fetch_year_authors,
     upsert_authors,
@@ -33,6 +34,14 @@ from openpaper.settings import (
 
 class SchedulerError(RuntimeError):
     """Raised when an automated OpenPaper job cannot run safely."""
+
+
+class MetadataSyncError(SchedulerError):
+    """Raised when every applicable metadata source failed."""
+
+    def __init__(self, message: str, summary: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.summary = summary
 
 
 def run_worker(
@@ -138,34 +147,110 @@ def run_metadata_sync(
     total_fetched = 0
     total_prepublication_fetched = 0
     new_keys: list[str] = []
-    updated_by_year: dict[str, dict[str, int]] = {}
+    updated_by_year: dict[str, dict[str, Any]] = {}
+    errors: list[dict[str, Any]] = []
+    successful_stages = 0
     for year in years:
-        records = fetch_year(sources, year)
-        upsert_report = upsert_sqlite(database_path, records)
-        year_new_keys = list(upsert_report["inserted_keys"])
-        author_keys = {
-            *year_new_keys,
-            *(
-                item["dblp_key"]
-                for item in upsert_report["reconciled"]
-            ),
+        records: list[dict[str, Any]] = []
+        upsert_report: dict[str, Any] = {
+            "inserted_keys": [],
+            "reconciled": [],
         }
-        if author_keys:
-            authors = fetch_year_authors(sources, year)
-            upsert_authors(
-                database_path,
+        year_new_keys: list[str] = []
+        dblp_stage: dict[str, Any] = {
+            "status": "failed",
+            "fetched": 0,
+            "new": 0,
+            "reconciled": 0,
+        }
+        authors_stage: dict[str, Any] = {
+            "status": "skipped",
+            "reason": "dblp_failed",
+        }
+        try:
+            records = fetch_year(sources, year)
+        except DblpError as exc:
+            errors.append(
                 {
-                    key: value
-                    for key, value in authors.items()
-                    if key in author_keys
-                },
+                    "year": year,
+                    "stage": "dblp",
+                    "source": "DBLP",
+                    "message": str(exc),
+                }
             )
+        else:
+            upsert_report = upsert_sqlite(database_path, records)
+            year_new_keys = list(upsert_report["inserted_keys"])
+            reconciled = list(upsert_report["reconciled"])
+            dblp_stage = {
+                "status": "completed",
+                "fetched": len(records),
+                "new": len(year_new_keys),
+                "reconciled": len(reconciled),
+            }
+            successful_stages += 1
+            author_keys = {
+                *year_new_keys,
+                *(item["dblp_key"] for item in reconciled),
+            }
+            if not author_keys:
+                authors_stage = {
+                    "status": "skipped",
+                    "reason": "no_new_papers",
+                }
+            else:
+                try:
+                    authors = fetch_year_authors(sources, year)
+                except DblpError as exc:
+                    authors_stage = {
+                        "status": "failed",
+                        "fetched": 0,
+                    }
+                    errors.append(
+                        {
+                            "year": year,
+                            "stage": "authors",
+                            "source": "DBLP",
+                            "message": str(exc),
+                        }
+                    )
+                else:
+                    filtered_authors = {
+                        key: value
+                        for key, value in authors.items()
+                        if key in author_keys
+                    }
+                    upsert_authors(database_path, filtered_authors)
+                    authors_stage = {
+                        "status": "completed",
+                        "fetched": len(filtered_authors),
+                    }
         prepublication = sync_prepublication_sources(
             database_path,
             config_path,
             year=year,
             venues=sources,
         )
+        prepublication_status = _prepublication_stage_status(
+            prepublication
+        )
+        if prepublication_status in {"completed", "partial"}:
+            successful_stages += 1
+        for report in prepublication["runs"]:
+            for source_error in report.get("errors", []):
+                errors.append(
+                    {
+                        "year": year,
+                        "stage": "prepublication",
+                        "venue": report.get("venue"),
+                        "source": report.get("source"),
+                        "url": source_error.get("url"),
+                        "message": source_error.get(
+                            "error",
+                            str(source_error),
+                        ),
+                    }
+                )
         prepublication_keys = [
             key
             for report in prepublication["runs"]
@@ -184,12 +269,21 @@ def run_metadata_sync(
             "prepublication_new": prepublication["inserted"],
             "prepublication_updated": prepublication["updated"],
             "prepublication_errors": len(prepublication["errors"]),
+            "dblp": dblp_stage,
+            "authors": authors_stage,
+            "prepublication": {
+                "status": prepublication_status,
+                "fetched": prepublication["fetched"],
+                "new": prepublication["inserted"],
+                "updated": prepublication["updated"],
+                "errors": len(prepublication["errors"]),
+            },
         }
     search_report = ensure_search_schema(database_path)
     abstract_request = None
     if new_keys and settings["auto_abstracts"]:
         abstract_request = request_job(database_path, "abstract_retry")
-    return {
+    summary = {
         "years": years,
         "sources": [source.acronym for source in sources],
         "fetched": total_fetched,
@@ -200,7 +294,27 @@ def run_metadata_sync(
         "search_index": search_report,
         "backup": backup.as_posix(),
         "abstract_request": abstract_request,
+        "partial": bool(errors) and successful_stages > 0,
+        "errors": errors,
     }
+    if errors and successful_stages == 0:
+        raise MetadataSyncError(
+            "all applicable metadata sources failed",
+            summary,
+        )
+    return summary
+
+
+def _prepublication_stage_status(report: dict[str, Any]) -> str:
+    runs = list(report.get("runs", []))
+    if not runs:
+        return "skipped"
+    if not report.get("errors"):
+        return "completed"
+    has_success = bool(report.get("fetched")) or any(
+        not run.get("errors") for run in runs
+    )
+    return "partial" if has_success else "failed"
 
 
 def run_abstract_retry(
