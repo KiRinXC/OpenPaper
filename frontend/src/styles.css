@@ -145,13 +145,13 @@ a {
   width: 42px;
   height: 42px;
   place-items: center;
-  border-radius: 11px 5px 11px 5px;
-  background: var(--accent);
-  color: white;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  flex: 0 0 42px;
+}
+
+.brand-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .brand > span:last-child {

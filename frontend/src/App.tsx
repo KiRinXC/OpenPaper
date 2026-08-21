@@ -391,7 +391,7 @@ function LibraryPage() {
         <div className="header-inner">
           <a className="brand" href="/" aria-label="OpenPaper 首页">
             <span className="brand-mark" aria-hidden="true">
-              OP
+              <img src="/favicon.svg" alt="" />
             </span>
             <span>
               <strong>OpenPaper</strong>
@@ -895,7 +895,7 @@ function SettingsPage() {
         <div className="header-inner">
           <a className="brand" href="/" aria-label="返回 OpenPaper 首页">
             <span className="brand-mark" aria-hidden="true">
-              OP
+              <img src="/favicon.svg" alt="" />
             </span>
             <span>
               <strong>OpenPaper</strong>
