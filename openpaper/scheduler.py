@@ -542,15 +542,15 @@ def _job_is_due(
     local_now: datetime,
     update_hour: int,
 ) -> bool:
-    if local_now.hour < update_hour:
-        return False
     connection = sqlite3.connect(database_path)
     try:
         row = connection.execute(
             """
             SELECT completed_at, status
             FROM job_runs
-            WHERE job_type = ? AND completed_at IS NOT NULL
+            WHERE job_type = ?
+              AND trigger_type = 'scheduled'
+              AND completed_at IS NOT NULL
             ORDER BY completed_at DESC
             LIMIT 1
             """,
@@ -558,15 +558,36 @@ def _job_is_due(
         ).fetchone()
     finally:
         connection.close()
+
+    anchor = local_now.replace(
+        hour=update_hour,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+    if local_now < anchor:
+        return False
     if row is None:
         return True
     last_run = datetime.fromisoformat(row[0])
+    now_utc = local_now.astimezone(timezone.utc)
+    last_local = last_run.astimezone(local_now.tzinfo)
+    if interval_hours >= 24:
+        if last_local.date() > local_now.date():
+            return False
+        if last_local.date() < local_now.date():
+            return True
+        if last_local < anchor:
+            return True
+        if row[1] != "failed":
+            return False
+        return now_utc - last_run >= timedelta(hours=6)
     effective_interval = (
         min(interval_hours, 6)
         if row[1] == "failed"
         else interval_hours
     )
-    return datetime.now(timezone.utc) - last_run >= timedelta(
+    return now_utc - last_run >= timedelta(
         hours=effective_interval
     )
 

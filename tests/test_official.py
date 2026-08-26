@@ -11,6 +11,7 @@ from openpaper.dblp import upsert_sqlite
 from openpaper.official import (
     collect_official_abstracts,
     discover_pmlr_volumes,
+    fetch_proceedings_page_record,
     fetch_openreview_iclr_records,
     fetch_pmlr_icml_records,
     fetch_neurips_page_record,
@@ -41,6 +42,23 @@ SAMPLE_PROCEEDINGS_HTML = """
 <h1 class="paper-title">A Proceedings Paper</h1>
 <span class="paper-track">Main Conference Track</span>
 <p class="paper-abstract"><p>An <em>official</em> abstract.</p></p>
+</body></html>
+"""
+
+SAMPLE_ICML_VIRTUAL_HTML = """
+<html><body>
+<h1 class="event-title">An ICML Virtual Paper</h1>
+<div class="event-organizers">Alice Example \u22c5 Bob Example</div>
+<div class="abstract-section">
+  <h3 class="abstract-header">Abstract</h3>
+  <div class="abstract-content">
+    <div class="abstract-text collapsed" id="abstractText">
+      <div class="abstract-text-inner">
+        <p>An <em>official</em> ICML abstract.</p>
+      </div>
+    </div>
+  </div>
+</div>
 </body></html>
 """
 
@@ -313,6 +331,27 @@ class OfficialSourceTests(unittest.TestCase):
         self.assertEqual(parsed["abstract"], "An official abstract.")
         self.assertEqual(parsed["doi"], "10.1234/example")
         self.assertEqual(parsed["track"], "Main Conference Track")
+
+    def test_icml_virtual_page_parser(self) -> None:
+        parsed = parse_proceedings_page(SAMPLE_ICML_VIRTUAL_HTML)
+
+        self.assertEqual(parsed["title"], "An ICML Virtual Paper")
+        self.assertEqual(parsed["abstract"], "An official ICML abstract.")
+
+    @patch("openpaper.official._request_text_with_retry")
+    def test_icml_virtual_page_record_has_provenance(self, request_text) -> None:
+        request_text.return_value = SAMPLE_ICML_VIRTUAL_HTML
+
+        record = fetch_proceedings_page_record(
+            "https://icml.cc/virtual/2026/poster/64468",
+            year=2026,
+            source="ICML virtual",
+        )
+
+        self.assertEqual(record["title"], "An ICML Virtual Paper")
+        self.assertEqual(record["abstract"], "An official ICML abstract.")
+        self.assertEqual(record["url"], "https://icml.cc/virtual/2026/poster/64468")
+        self.assertEqual(record["year"], 2026)
 
     def test_legacy_proceedings_page_parser(self) -> None:
         parsed = parse_proceedings_page(

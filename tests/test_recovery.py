@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from openpaper.abstracts import ensure_abstract_schema
+from openpaper.abstracts import apply_official_records, ensure_abstract_schema
 from openpaper.dblp import upsert_sqlite
 from openpaper.official import parse_proceedings_page
 from openpaper.recovery import (
@@ -95,6 +95,84 @@ def test_acm_abstract_in_full_markup_is_parsed() -> None:
 
     assert parsed["title"] == "An ACM Paper"
     assert parsed["abstract"] == "An official ACM abstract."
+
+
+def test_recovery_prefers_official_page_before_api_provider(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    paper = _paper_record()
+    paper.update(
+        {
+            "venue": "ICML",
+            "venue_name": "International Conference on Machine Learning",
+            "document_url": "https://icml.cc/virtual/2026/poster/64468",
+        }
+    )
+    upsert_sqlite(database, [paper])
+    order: list[str] = []
+
+    def official_side_effect(
+        database_path: Path,
+        *,
+        venue: str,
+        year: int,
+        candidate_keys: list[str],
+        **_kwargs: object,
+    ) -> list[dict[str, object]]:
+        order.append("official")
+        assert candidate_keys == [DBLP_KEY]
+        apply_official_records(
+            database_path,
+            venue=venue,
+            year=year,
+            source="icml",
+            records=[
+                {
+                    "source_id": "64468",
+                    "title": TITLE.removesuffix("."),
+                    "abstract": "An official ICML abstract.",
+                    "year": year,
+                    "url": "https://icml.cc/virtual/2026/poster/64468",
+                }
+            ],
+            candidate_keys=candidate_keys,
+        )
+        return [{"source": "icml", "found": 1}]
+
+    with (
+        patch(
+            "openpaper.recovery.enrich_official_scope",
+            side_effect=official_side_effect,
+        ),
+        patch(
+            "openpaper.recovery.enrich_abstracts",
+            side_effect=lambda *args, **kwargs: order.append("api"),
+        ) as api_mock,
+    ):
+        summary = recover_missing_abstracts(
+            database,
+            from_year=2026,
+            to_year=2026,
+            min_retry_days=0,
+            sources=("openalex",),
+            include_s2_title_match=False,
+            include_acm=False,
+            include_arxiv=False,
+        )
+
+    connection = sqlite3.connect(database)
+    paper_row = connection.execute(
+        "SELECT abstract, abstract_source, abstract_source_url FROM papers"
+    ).fetchone()
+    connection.close()
+
+    assert order == ["official"]
+    api_mock.assert_not_called()
+    assert summary["recovered"] == 1
+    assert paper_row == (
+        "An official ICML abstract.",
+        "icml",
+        "https://icml.cc/virtual/2026/poster/64468",
+    )
 
 
 @patch("openpaper.recovery._request_json")

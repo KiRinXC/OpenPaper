@@ -66,6 +66,36 @@ def _configure_years(database: Path, start: int, end: int) -> None:
     )
 
 
+def _insert_job_run(
+    database: Path,
+    *,
+    run_id: str,
+    job_type: str,
+    trigger_type: str,
+    status: str,
+    completed_at: datetime,
+) -> None:
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            INSERT INTO job_runs (
+                run_id, job_type, trigger_type, status,
+                started_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                job_type,
+                trigger_type,
+                status,
+                completed_at.isoformat(),
+                completed_at.isoformat(),
+            ),
+        )
+    connection.close()
+
+
 def _prepublication_report(*, failed: bool = False) -> dict[str, object]:
     errors = (
         [{"url": "https://example.test/program", "error": "source unavailable"}]
@@ -388,22 +418,16 @@ def test_partial_metadata_job_uses_normal_scheduling_interval(
 ) -> None:
     database = tmp_path / "openpaper.sqlite3"
     _configure_years(database, 2026, 2026)
-    completed_at = (
-        datetime.now(timezone.utc) - timedelta(hours=7)
-    ).isoformat()
-    connection = sqlite3.connect(database)
-    connection.execute(
-        """
-        INSERT INTO job_runs (
-            run_id, job_type, trigger_type, status, started_at, completed_at
-        ) VALUES ('partial-run', 'metadata_sync', 'scheduled', ?, ?, ?)
-        """,
-        ("partial", completed_at, completed_at),
-    )
-    connection.commit()
-    connection.close()
-
     local_now = datetime(2026, 7, 27, 12, 0, tzinfo=timezone.utc)
+    completed_at = local_now - timedelta(hours=7)
+    _insert_job_run(
+        database,
+        run_id="partial-run",
+        job_type="metadata_sync",
+        trigger_type="scheduled",
+        status="partial",
+        completed_at=completed_at,
+    )
     assert not _job_is_due(
         database,
         job_type="metadata_sync",
@@ -413,15 +437,104 @@ def test_partial_metadata_job_uses_normal_scheduling_interval(
     )
 
     connection = sqlite3.connect(database)
-    connection.execute(
-        "UPDATE job_runs SET status = 'failed' WHERE run_id = 'partial-run'"
-    )
-    connection.commit()
+    with connection:
+        connection.execute(
+            "UPDATE job_runs SET status = 'failed' WHERE run_id = 'partial-run'"
+        )
     connection.close()
     assert _job_is_due(
         database,
         job_type="metadata_sync",
         interval_hours=24,
         local_now=local_now,
+        update_hour=3,
+    )
+
+
+def test_manual_completion_does_not_postpone_next_daily_run(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    local_now = datetime(2026, 8, 27, 12, 0, tzinfo=timezone.utc)
+    _insert_job_run(
+        database,
+        run_id="scheduled-yesterday",
+        job_type="metadata_sync",
+        trigger_type="scheduled",
+        status="completed",
+        completed_at=datetime(2026, 8, 26, 4, 0, tzinfo=timezone.utc),
+    )
+    _insert_job_run(
+        database,
+        run_id="manual-today",
+        job_type="metadata_sync",
+        trigger_type="manual",
+        status="completed",
+        completed_at=datetime(2026, 8, 27, 4, 0, tzinfo=timezone.utc),
+    )
+
+    assert _job_is_due(
+        database,
+        job_type="metadata_sync",
+        interval_hours=24,
+        local_now=local_now,
+        update_hour=3,
+    )
+
+
+def test_daily_run_completed_after_anchor_is_not_due(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    local_now = datetime(2026, 8, 27, 13, 0, tzinfo=timezone.utc)
+    _insert_job_run(
+        database,
+        run_id="scheduled-today",
+        job_type="metadata_sync",
+        trigger_type="scheduled",
+        status="partial",
+        completed_at=datetime(2026, 8, 27, 4, 0, tzinfo=timezone.utc),
+    )
+
+    assert not _job_is_due(
+        database,
+        job_type="metadata_sync",
+        interval_hours=24,
+        local_now=local_now,
+        update_hour=3,
+    )
+
+
+def test_failed_daily_run_retries_after_six_hours(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    failed_at = datetime(2026, 8, 27, 3, 15, tzinfo=timezone.utc)
+    _insert_job_run(
+        database,
+        run_id="scheduled-failed",
+        job_type="metadata_sync",
+        trigger_type="scheduled",
+        status="failed",
+        completed_at=failed_at,
+    )
+
+    before_retry = datetime(2026, 8, 27, 8, 0, tzinfo=timezone.utc)
+    after_retry = datetime(2026, 8, 27, 10, 0, tzinfo=timezone.utc)
+    assert not _job_is_due(
+        database,
+        job_type="metadata_sync",
+        interval_hours=24,
+        local_now=before_retry,
+        update_hour=3,
+    )
+    assert _job_is_due(
+        database,
+        job_type="metadata_sync",
+        interval_hours=24,
+        local_now=after_retry,
         update_hour=3,
     )
