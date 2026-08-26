@@ -14,7 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from openpaper.abstracts import (
     AbstractError,
@@ -195,19 +195,36 @@ def enrich_official_scope(
     venue: str,
     year: int,
     workers: int = 16,
+    candidate_keys: Sequence[str] | None = None,
     progress: Callable[[int, int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
     venue = (
         canonicalize_venue_acronym(venue, OFFICIAL_VENUES)
         or venue.strip()
     )
-    if venue == "ICML" and year in PMLR_VOLUMES:
-        reports = [enrich_icml_from_pmlr(database_path, year=year)]
+    if venue == "ICML":
+        reports = []
+        icml_page_report = enrich_direct_official_pages(
+            database_path,
+            venue=venue,
+            year=year,
+            source="icml",
+            hosts={"icml.cc"},
+            workers=workers,
+            candidate_keys=candidate_keys,
+            progress=progress,
+        )
+        if icml_page_report["selected_missing"]:
+            reports.append(icml_page_report)
+        if year not in PMLR_VOLUMES:
+            return reports
+        reports.append(enrich_icml_from_pmlr(database_path, year=year))
         pmlr_page_report = enrich_pmlr_from_pages(
             database_path,
             venue=venue,
             year=year,
             workers=workers,
+            candidate_keys=candidate_keys,
             progress=progress,
         )
         if pmlr_page_report["selected_missing"]:
@@ -239,6 +256,7 @@ def enrich_official_scope(
                 source="aaai",
                 hosts={"ojs.aaai.org", "doi.org"},
                 workers=workers,
+                candidate_keys=candidate_keys,
                 progress=progress,
             )
         ]
@@ -251,6 +269,7 @@ def enrich_official_scope(
                 source="usenix",
                 hosts={"www.usenix.org"},
                 workers=workers,
+                candidate_keys=candidate_keys,
                 progress=progress,
             )
         ]
@@ -263,6 +282,7 @@ def enrich_official_scope(
                 source="ndss",
                 hosts={"www.ndss-symposium.org"},
                 workers=workers,
+                candidate_keys=candidate_keys,
                 progress=progress,
             )
         ]
@@ -388,21 +408,31 @@ def enrich_pmlr_from_pages(
     year: int,
     workers: int = 16,
     batch_size: int = 100,
+    candidate_keys: Sequence[str] | None = None,
     progress: Callable[[int, int, int], None] | None = None,
 ) -> dict[str, Any]:
     connection = sqlite3.connect(database_path)
     try:
-        rows = connection.execute(
-            """
+        query = """
             SELECT dblp_key, document_url
             FROM papers
             WHERE venue = ? AND year = ? AND is_in_scope = 1
               AND abstract IS NULL
               AND document_url LIKE '%proceedings.mlr.press/v%'
-            ORDER BY dblp_key
-            """,
-            (venue, year),
-        ).fetchall()
+        """
+        parameters: list[Any] = [venue, year]
+        if candidate_keys is not None:
+            if not candidate_keys:
+                rows = []
+            else:
+                placeholders = ",".join("?" for _ in candidate_keys)
+                query += f" AND dblp_key IN ({placeholders})"
+                parameters.extend(candidate_keys)
+                query += " ORDER BY dblp_key"
+                rows = connection.execute(query, parameters).fetchall()
+        else:
+            query += " ORDER BY dblp_key"
+            rows = connection.execute(query, parameters).fetchall()
     finally:
         connection.close()
     candidates = [
@@ -632,21 +662,31 @@ def enrich_direct_official_pages(
     hosts: set[str],
     workers: int = 16,
     batch_size: int = 100,
+    candidate_keys: Sequence[str] | None = None,
     progress: Callable[[int, int, int], None] | None = None,
 ) -> dict[str, Any]:
     normalized_hosts = {host.casefold() for host in hosts}
     connection = sqlite3.connect(database_path)
     try:
-        rows = connection.execute(
-            """
+        query = """
             SELECT dblp_key, document_url
             FROM papers
             WHERE venue = ? AND year = ? AND is_in_scope = 1
               AND abstract IS NULL AND document_url IS NOT NULL
-            ORDER BY dblp_key
-            """,
-            (venue, year),
-        ).fetchall()
+        """
+        parameters: list[Any] = [venue, year]
+        if candidate_keys is not None:
+            if not candidate_keys:
+                rows = []
+            else:
+                placeholders = ",".join("?" for _ in candidate_keys)
+                query += f" AND dblp_key IN ({placeholders})"
+                parameters.extend(candidate_keys)
+                query += " ORDER BY dblp_key"
+                rows = connection.execute(query, parameters).fetchall()
+        else:
+            query += " ORDER BY dblp_key"
+            rows = connection.execute(query, parameters).fetchall()
     finally:
         connection.close()
     candidates = [
@@ -1148,6 +1188,7 @@ class _ProceedingsPageParser(HTMLParser):
         classes = set(str(attributes.get("class") or "").split())
         class_targets = {
             "paper-title": "title",
+            "event-title": "title",
             "paper-abstract": "abstract",
             "paper-track": "track",
             "abstract": "abstract",
@@ -1157,6 +1198,7 @@ class _ProceedingsPageParser(HTMLParser):
         element_id = str(attributes.get("id") or "")
         id_targets = {
             "page-title": "title",
+            "abstractText": "abstract",
         }
         target = id_targets.get(element_id)
         if target:

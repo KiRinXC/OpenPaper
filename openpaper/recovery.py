@@ -218,8 +218,38 @@ def recover_missing_abstracts(
                 str(paper["dblp_key"])
             )
 
+        if include_official:
+            for (scope_venue, year), keys in sorted(scopes.items()):
+                if not _has_missing_keys(database_path, keys):
+                    continue
+                _progress(
+                    progress,
+                    "official",
+                    f"{scope_venue} {year}: retrying official sources",
+                )
+                try:
+                    source_reports.extend(
+                        enrich_official_scope(
+                            database_path,
+                            venue=scope_venue,
+                            year=year,
+                            workers=2,
+                            candidate_keys=keys,
+                        )
+                    )
+                except (AbstractError, OfficialSourceError) as exc:
+                    errors.append(
+                        {
+                            "stage": "official",
+                            "scope": f"{scope_venue} {year}",
+                            "error": str(exc),
+                        }
+                    )
+
         for source in sources:
             for year, keys in sorted(keys_by_year.items(), reverse=True):
+                if not _has_missing_keys(database_path, keys):
+                    continue
                 _progress(
                     progress,
                     "doi",
@@ -240,33 +270,6 @@ def recover_missing_abstracts(
                         {
                             "stage": f"doi:{source}",
                             "scope": str(year),
-                            "error": str(exc),
-                        }
-                    )
-
-        if include_official:
-            for (scope_venue, year), keys in sorted(scopes.items()):
-                if not _has_missing_keys(database_path, keys):
-                    continue
-                _progress(
-                    progress,
-                    "official",
-                    f"{scope_venue} {year}: retrying official sources",
-                )
-                try:
-                    source_reports.extend(
-                        enrich_official_scope(
-                            database_path,
-                            venue=scope_venue,
-                            year=year,
-                            workers=2,
-                        )
-                    )
-                except (AbstractError, OfficialSourceError) as exc:
-                    errors.append(
-                        {
-                            "stage": "official",
-                            "scope": f"{scope_venue} {year}",
                             "error": str(exc),
                         }
                     )
