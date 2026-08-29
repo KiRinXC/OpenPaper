@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 from openpaper.dblp import upsert_authors, upsert_sqlite
 from openpaper.publications import (
+    fetch_neurips_schedule_records,
     ingest_prepublication_records,
     parse_aaai_issue_links,
     parse_architecture_program,
@@ -13,6 +15,7 @@ from openpaper.publications import (
     parse_icml_schedule,
     parse_ieee_sp_accepted_papers,
     parse_ndss_accepted_papers,
+    parse_neurips_schedule,
     parse_ojs_issue,
     parse_proceedings_index,
     parse_researchr_main_track,
@@ -79,6 +82,12 @@ def _usenix_venue():
         for venue in venues
         if venue.acronym == "USENIX Security"
     )
+
+
+def _neurips_source():
+    _, venues = load_venue_config(CONFIG_PATH)
+    venue = next(item for item in venues if item.acronym == "NeurIPS")
+    return venue.prepublication_sources[0]
 
 
 def _dblp_record() -> dict[str, object]:
@@ -201,6 +210,60 @@ def test_icml_schedule_parser_merges_abstract_json() -> None:
             "track": "Poster",
         }
     ]
+
+
+def test_neurips_schedule_parses_current_cards() -> None:
+    records = parse_neurips_schedule(
+        """
+        <div class="maincard poster" id="maincard_119235">
+          <div class="maincardBody">A Current NeurIPS Paper</div>
+          <div class="maincardFooter">Alice Example ? Bob Example</div>
+        </div>
+        """,
+        year=2025,
+    )
+
+    assert records == [
+        {
+            "source_id": "119235",
+            "title": "A Current NeurIPS Paper",
+            "authors": [
+                {"name": "Alice Example", "affiliations": []},
+                {"name": "Bob Example", "affiliations": []},
+            ],
+            "year": 2025,
+            "url": "https://neurips.cc/virtual/2025/poster/119235",
+            "track": "Poster",
+        }
+    ]
+
+
+@patch("openpaper.publications._request_text")
+def test_neurips_unpublished_shell_is_not_an_error(request_text) -> None:
+    request_text.return_value = "<h1>NeurIPS 2026 Accepted Papers</h1>"
+
+    records, errors, status = fetch_neurips_schedule_records(
+        _neurips_source(),
+        year=2026,
+    )
+
+    assert records == []
+    assert errors == []
+    assert status == "not_available"
+
+
+@patch("openpaper.publications._request_text")
+def test_neurips_card_markup_regression_is_an_error(request_text) -> None:
+    request_text.return_value = '<div id="maincard_broken"></div>'
+
+    records, errors, status = fetch_neurips_schedule_records(
+        _neurips_source(),
+        year=2026,
+    )
+
+    assert records == []
+    assert status == "error"
+    assert "could not parse" in errors[0]["error"].casefold()
 
 
 def test_provisional_paper_is_reconciled_when_dblp_arrives(

@@ -46,6 +46,8 @@ NEURIPS_PAGE_HOSTS = frozenset(
         "papers.nips.cc",
         "proceedings.neurips.cc",
         "datasets-benchmarks-proceedings.neurips.cc",
+        "neurips.cc",
+        "www.neurips.cc",
     }
 )
 
@@ -1377,9 +1379,14 @@ def _fragment_text(value: str) -> str:
 
 def _is_neurips_abstract_url(url: str) -> bool:
     parsed = urllib.parse.urlsplit(url)
+    path = parsed.path.casefold()
     return (
         parsed.netloc.casefold() in NEURIPS_PAGE_HOSTS
-        and "abstract" in parsed.path.casefold()
+        and (
+            "abstract" in path
+            or re.fullmatch(r"/virtual/\d{4}/poster/\d+/?", path)
+            is not None
+        )
     )
 
 

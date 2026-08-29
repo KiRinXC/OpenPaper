@@ -75,6 +75,10 @@ class VenueConfigTests(unittest.TestCase):
             neurips.prepublication_sources[0].render_urls(2026)[0],
             "https://neurips.cc/Conferences/2026/AcceptedPapersInitial",
         )
+        self.assertEqual(
+            neurips.prepublication_sources[0].adapter,
+            "neurips_schedule",
+        )
         ccs = next(venue for venue in venues if venue.acronym == "CCS")
         self.assertEqual(
             ccs.prepublication_sources[0].adapter,
@@ -111,6 +115,7 @@ class VenueConfigTests(unittest.TestCase):
                 "ccs_accepted_papers_html",
                 "ieee_sp_accepted_papers",
                 "ndss_accepted_papers",
+                "neurips_schedule",
                 "icml_schedule",
                 "proceedings_index",
                 "researchr_main_track",

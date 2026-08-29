@@ -834,6 +834,90 @@ def parse_icml_schedule(
     return records
 
 
+def fetch_neurips_schedule_records(
+    source: PrepublicationSource,
+    *,
+    year: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], str]:
+    urls = source.render_urls(year)
+    if not urls:
+        raise PublicationSourceError(
+            "NeurIPS schedule source requires an accepted-paper URL"
+        )
+    url = urls[0]
+    try:
+        schedule_text = _request_text(url)
+    except PublicationSourceError as exc:
+        return [], [{"url": url, "error": str(exc)}], "error"
+
+    records = parse_neurips_schedule(schedule_text, year=year)
+    if records:
+        return records, [], "available"
+
+    if re.search(
+        r"\bid\s*=\s*[\"']maincard_",
+        schedule_text,
+        flags=re.IGNORECASE,
+    ):
+        return (
+            [],
+            [
+                {
+                    "url": url,
+                    "error": (
+                        "NeurIPS schedule cards were present but could not "
+                        "parse any paper records"
+                    ),
+                }
+            ],
+            "error",
+        )
+
+    visible_text = " ".join(
+        re.sub(r"<[^>]+>", " ", html.unescape(schedule_text)).split()
+    ).casefold()
+    if "neurips" in visible_text and "accepted papers" in visible_text:
+        return [], [], "not_available"
+
+    return (
+        [],
+        [
+            {
+                "url": url,
+                "error": "NeurIPS accepted-paper page was not recognized",
+            }
+        ],
+        "error",
+    )
+
+
+def parse_neurips_schedule(
+    schedule_text: str,
+    *,
+    year: int,
+) -> list[dict[str, Any]]:
+    parser = _IcmlScheduleParser(year=year)
+    parser.feed(schedule_text)
+    parser.close()
+    return [
+        {
+            "source_id": card["source_id"],
+            "title": card["title"],
+            "authors": [
+                {"name": name, "affiliations": []}
+                for name in _split_icml_authors(card["authors"])
+            ],
+            "year": year,
+            "url": (
+                f"https://neurips.cc/virtual/{year}/poster/"
+                f"{card['source_id']}"
+            ),
+            "track": card["track"],
+        }
+        for card in parser.cards
+    ]
+
+
 def parse_ndss_accepted_papers(
     text: str,
     *,
@@ -900,7 +984,13 @@ def _sync_one_source(
         "architecture_program": parse_architecture_program,
         "researchr_main_track": parse_researchr_main_track,
     }
-    if source.adapter == "icml_schedule":
+    source_status = "available"
+    if source.adapter == "neurips_schedule":
+        records, errors, source_status = fetch_neurips_schedule_records(
+            source,
+            year=year,
+        )
+    elif source.adapter == "icml_schedule":
         records, errors = fetch_icml_schedule_records(
             source,
             year=year,
@@ -947,6 +1037,7 @@ def _sync_one_source(
         "source": source.source_id,
         "adapter": source.adapter,
         "year": year,
+        "source_status": source_status,
         **report,
         "errors": errors,
     }

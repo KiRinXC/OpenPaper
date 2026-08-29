@@ -9,6 +9,7 @@ from unittest.mock import patch
 from openpaper.abstracts import apply_official_records
 from openpaper.dblp import upsert_sqlite
 from openpaper.official import (
+    _is_neurips_abstract_url,
     collect_official_abstracts,
     discover_pmlr_volumes,
     fetch_proceedings_page_record,
@@ -415,6 +416,17 @@ class OfficialSourceTests(unittest.TestCase):
         self.assertEqual(record["source_id"], "abc")
         self.assertEqual(record["doi"], "10.1234/example")
         self.assertTrue(record["url"].startswith("https://"))
+
+    @patch("openpaper.official._request_text_with_retry")
+    def test_neurips_virtual_page_is_accepted(self, request_text) -> None:
+        request_text.return_value = SAMPLE_PROCEEDINGS_HTML
+        url = "https://neurips.cc/virtual/2025/poster/119235"
+
+        self.assertTrue(_is_neurips_abstract_url(url))
+        record = fetch_neurips_page_record(url, year=2025)
+
+        self.assertEqual(record["abstract"], "An official abstract.")
+        self.assertEqual(record["url"], url)
 
     def test_abstract_links_are_absolute_and_deduplicated(self) -> None:
         links = parse_abstract_links(

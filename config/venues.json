@@ -14,7 +14,7 @@
       "prepublication_sources": [
         {
           "source_id": "neurips_proceedings",
-          "adapter": "proceedings_index",
+          "adapter": "neurips_schedule",
           "url_templates": [
             "https://neurips.cc/Conferences/{year}/AcceptedPapersInitial"
           ],

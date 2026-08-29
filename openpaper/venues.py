@@ -26,6 +26,7 @@ SUPPORTED_PREPUBLICATION_ADAPTERS = frozenset(
         "icml_schedule",
         "ieee_sp_accepted_papers",
         "ndss_accepted_papers",
+        "neurips_schedule",
         "pmlr_icml",
         "proceedings_index",
         "researchr_main_track",
