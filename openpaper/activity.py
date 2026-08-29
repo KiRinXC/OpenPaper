@@ -53,9 +53,9 @@ def ensure_activity_schema(connection: sqlite3.Connection) -> None:
     timestamp_columns = [
         name for name in ("first_seen_at", "updated_at") if name in columns
     ]
-    timestamp_expression = "COALESCE(" + ", ".join(
+    timestamp_expression = _coalesce_expression(
         [*timestamp_columns, _sqlite_now_expression()]
-    ) + ")"
+    )
     connection.execute(
         f"""
         UPDATE papers
@@ -72,11 +72,17 @@ def ensure_activity_schema(connection: sqlite3.Connection) -> None:
         for name in ("first_seen_at", "updated_at")
         if name in columns
     ]
-    insert_expression = "COALESCE(" + ", ".join(
+    insert_expression = _coalesce_expression(
         [*insert_candidates, _sqlite_now_expression()]
-    ) + ")"
+    )
     changed_expression = " OR\n                ".join(
         f"OLD.{name} IS NOT NEW.{name}" for name in visible_columns
+    )
+    activity_index = (
+        "CREATE INDEX IF NOT EXISTS idx_papers_venue_activity "
+        "ON papers (venue, content_updated_at DESC);"
+        if "venue" in columns
+        else ""
     )
     connection.executescript(
         f"""
@@ -101,8 +107,7 @@ def ensure_activity_schema(connection: sqlite3.Connection) -> None:
             WHERE rowid = NEW.rowid;
         END;
 
-        CREATE INDEX IF NOT EXISTS idx_papers_venue_activity
-        ON papers (venue, content_updated_at DESC);
+        {activity_index}
         """
     )
 
@@ -210,3 +215,9 @@ def _configured_timezone(connection: sqlite3.Connection) -> str:
 
 def _sqlite_now_expression() -> str:
     return "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')"
+
+
+def _coalesce_expression(values: Sequence[str]) -> str:
+    if len(values) == 1:
+        return values[0]
+    return "COALESCE(" + ", ".join(values) + ")"
