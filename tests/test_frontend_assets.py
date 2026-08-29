@@ -24,7 +24,7 @@ def _contrast_ratio(foreground: str, background: str) -> float:
     return (luminances[1] + 0.05) / (luminances[0] + 0.05)
 
 
-def test_brand_icon_assets_are_declared_and_reused_in_both_headers() -> None:
+def test_brand_icon_assets_are_declared_and_reused_in_page_headers() -> None:
     index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
     public = ROOT / "frontend" / "public"
     app = (ROOT / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
@@ -35,7 +35,7 @@ def test_brand_icon_assets_are_declared_and_reused_in_both_headers() -> None:
     assert (public / "favicon.svg").is_file()
     assert (public / "favicon-32x32.png").is_file()
     assert (public / "apple-touch-icon.png").is_file()
-    assert app.count('src="/favicon.svg"') == 2
+    assert app.count('src="/favicon.svg"') == 3
 
     svg = ElementTree.parse(public / "favicon.svg").getroot()
     assert svg.attrib["width"] == "100%"
@@ -71,3 +71,36 @@ def test_partial_status_text_meets_normal_text_contrast() -> None:
     assert warning is not None
     assert warning_soft is not None
     assert _contrast_ratio(warning.group(1), warning_soft.group(1)) >= 4.5
+
+
+def test_favorites_updates_and_discovery_controls_are_exposed() -> None:
+    app = (ROOT / "frontend" / "src" / "App.tsx").read_text(
+        encoding="utf-8"
+    )
+    types = (ROOT / "frontend" / "src" / "types.ts").read_text(
+        encoding="utf-8"
+    )
+    styles = (ROOT / "frontend" / "src" / "styles.css").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'window.location.pathname === "/favorites"' in app
+    assert 'fetch("/api/favorites' in app
+    assert "function FavoritesPage" in app
+    assert "function FavoriteButton" in app
+    assert 'aria-pressed={isFavorite}' in app
+    assert "收藏" in app
+    assert "今日更新" in app
+    assert "today_update_count" in app
+    assert "展开摘要" in app
+    assert "收起摘要" in app
+    assert "setRandomAbstractExpanded(false)" in app
+    assert 'aria-expanded={randomAbstractExpanded}' in app
+    assert "is_favorite: boolean;" in types
+    assert "content_updated_at: string | null;" in types
+    assert "updated_today: boolean;" in types
+    assert "today_update_count: number;" in types
+    assert ".venue-update-dot" in styles
+    assert ".favorite-button" in styles
+    assert ".today-update-tag" in styles
+    assert ".favorites-page" in styles

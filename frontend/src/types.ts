@@ -63,6 +63,9 @@ export interface Paper {
   affiliation_status: string;
   affiliation_source: string | null;
   relevance: number | null;
+  content_updated_at: string | null;
+  updated_today: boolean;
+  is_favorite: boolean;
 }
 
 export interface VenueFacet {
@@ -71,6 +74,8 @@ export interface VenueFacet {
   area: string;
   publication_type: "conference" | "journal";
   count: number;
+  updated_today: boolean;
+  today_update_count: number;
 }
 
 export interface Facets {
@@ -87,6 +92,14 @@ export interface SearchResponse {
   mode: SearchMode;
   year: number | null;
   venues: string[];
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
+  items: Paper[];
+}
+
+export interface FavoritesResponse {
   page: number;
   page_size: number;
   total: number;

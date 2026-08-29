@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Bookmark,
   BookOpenText,
   CalendarRange,
   Check,
@@ -38,6 +39,7 @@ import type {
   DailyUpdateItem,
   DailyUpdateState,
   Facets,
+  FavoritesResponse,
   JobsResponse,
   JobRunStatus,
   Paper,
@@ -84,10 +86,13 @@ function readUrlState() {
 
 function App() {
   const isSettingsPage = window.location.pathname === "/settings";
+  const isFavoritesPage = window.location.pathname === "/favorites";
   return (
     <>
       {isSettingsPage ? (
         <SettingsPage />
+      ) : isFavoritesPage ? (
+        <FavoritesPage />
       ) : (
         <LibraryPage />
       )}
@@ -234,6 +239,7 @@ function LibraryPage() {
   const [randomLoading, setRandomLoading] = useState(true);
   const [randomError, setRandomError] = useState<string | null>(null);
   const [randomVersion, setRandomVersion] = useState(0);
+  const [randomAbstractExpanded, setRandomAbstractExpanded] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const filterCloseRef = useRef<HTMLButtonElement>(null);
 
@@ -259,6 +265,7 @@ function LibraryPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    setRandomAbstractExpanded(false);
     setRandomLoading(true);
     setRandomError(null);
     fetch(`/api/papers/random?_=${Date.now()}`, {
@@ -386,6 +393,26 @@ function LibraryPage() {
     setMobileFiltersOpen(false);
   }
 
+  function updateFavoriteState(paperId: string, isFavorite: boolean) {
+    setRandomPaper((current) =>
+      current?.paper_id === paperId
+        ? { ...current, is_favorite: isFavorite }
+        : current,
+    );
+    setResults((current) =>
+      current
+        ? {
+            ...current,
+            items: current.items.map((paper) =>
+              paper.paper_id === paperId
+                ? { ...paper, is_favorite: isFavorite }
+                : paper,
+            ),
+          }
+        : current,
+    );
+  }
+
   const hasFilters = Boolean(query || year || venues.length);
   return (
     <div className="app-shell">
@@ -418,6 +445,10 @@ function LibraryPage() {
                 )}
               </span>
             </div>
+            <a className="header-settings header-favorites" href="/favorites">
+              <Bookmark size={18} aria-hidden="true" />
+              <span>收藏</span>
+            </a>
             <a className="header-settings" href="/settings">
               <Settings size={18} aria-hidden="true" />
               <span>设置</span>
@@ -458,6 +489,9 @@ function LibraryPage() {
                 {randomPaper.publication_status === "provisional" && (
                   <span className="provisional-tag">预收录</span>
                 )}
+                {randomPaper.updated_today && (
+                  <span className="today-update-tag">今日更新</span>
+                )}
                 <span>{randomPaper.venue}</span>
                 <span>{randomPaper.year}</span>
               </div>
@@ -467,22 +501,51 @@ function LibraryPage() {
               </p>
               <p className="discovery-abstract">
                 <AcademicText
-                  value={shortenAbstract(randomPaper.abstract, 300) || ""}
+                  value={
+                    (randomAbstractExpanded
+                      ? randomPaper.abstract
+                      : shortenAbstract(randomPaper.abstract, 300)) || ""
+                  }
                 />
               </p>
-              <a
-                className="discovery-link"
-                href={
-                  randomPaper.document_url ||
-                  randomPaper.dblp_url ||
-                  "#"
-                }
-                target="_blank"
-                rel="noreferrer"
-              >
-                查看论文
-                <ExternalLink size={15} aria-hidden="true" />
-              </a>
+              <div className="discovery-actions">
+                <a
+                  className="discovery-link"
+                  href={
+                    randomPaper.document_url ||
+                    randomPaper.dblp_url ||
+                    "#"
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  查看论文
+                  <ExternalLink size={15} aria-hidden="true" />
+                </a>
+                {Boolean(
+                  randomPaper.abstract && randomPaper.abstract.length > 300,
+                ) && (
+                  <button
+                    className="expand-button"
+                    type="button"
+                    onClick={() =>
+                      setRandomAbstractExpanded((value) => !value)
+                    }
+                    aria-expanded={randomAbstractExpanded}
+                  >
+                    {randomAbstractExpanded ? "收起摘要" : "展开摘要"}
+                    {randomAbstractExpanded ? (
+                      <ChevronUp size={16} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={16} aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+                <FavoriteButton
+                  paper={randomPaper}
+                  onChange={updateFavoriteState}
+                />
+              </div>
             </div>
           ) : null}
         </section>
@@ -628,8 +691,12 @@ function LibraryPage() {
               <span className="sort-label">
                 <SlidersHorizontal size={16} aria-hidden="true" />
                 {query && mode === "keyword"
-                  ? "按相关度排序"
-                  : "按年份排序"}
+                  ? venues.length > 0
+                    ? "今日更新优先 · 相关度"
+                    : "按相关度排序"
+                  : venues.length > 0
+                    ? "今日更新优先 · 年份"
+                    : "按年份排序"}
               </span>
             </div>
 
@@ -649,6 +716,7 @@ function LibraryPage() {
                       paper={paper}
                       hasQuery={Boolean(query && mode === "keyword")}
                       searchMode={mode}
+                      onFavoriteChange={updateFavoriteState}
                     />
                   ))}
                 </div>
@@ -727,6 +795,157 @@ function LibraryPage() {
           </aside>
         </div>
       )}
+    </div>
+  );
+}
+
+function FavoritesPage() {
+  const [page, setPage] = useState(1);
+  const [payload, setPayload] = useState<FavoritesResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [requestVersion, setRequestVersion] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: "20",
+    });
+    setLoading(true);
+    setError(null);
+    fetch("/api/favorites?" + params.toString(), {
+      signal: controller.signal,
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readApiError(response));
+        return response.json() as Promise<FavoritesResponse>;
+      })
+      .then((next) => {
+        setPayload(next);
+        setLoading(false);
+      })
+      .catch((reason: Error) => {
+        if (reason.name !== "AbortError") {
+          setError(reason.message);
+          setLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [page, requestVersion]);
+
+  function updateFavoriteState(paperId: string, isFavorite: boolean) {
+    if (isFavorite) return;
+    setPayload((current) => {
+      if (!current) return current;
+      const items = current.items.filter(
+        (paper) => paper.paper_id !== paperId,
+      );
+      const total = Math.max(0, current.total - 1);
+      const totalPages = Math.max(1, Math.ceil(total / current.page_size));
+      return { ...current, items, total, total_pages: totalPages };
+    });
+  }
+
+  useEffect(() => {
+    if (!loading && payload && payload.items.length === 0 && page > 1) {
+      setPage((current) => Math.max(1, current - 1));
+    }
+  }, [loading, page, payload]);
+
+  return (
+    <div className="app-shell">
+      <header className="site-header">
+        <div className="header-inner">
+          <a className="brand" href="/" aria-label="返回 OpenPaper 首页">
+            <span className="brand-mark" aria-hidden="true">
+              <img src="/favicon.svg" alt="" />
+            </span>
+            <span>
+              <strong>OpenPaper</strong>
+              <small>我的收藏</small>
+            </span>
+          </a>
+          <div className="header-actions">
+            <a className="header-settings" href="/">
+              <ArrowLeft size={18} aria-hidden="true" />
+              <span>返回论文库</span>
+            </a>
+            <a className="header-settings" href="/settings">
+              <Settings size={18} aria-hidden="true" />
+              <span>设置</span>
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main className="page-container favorites-page">
+        <div className="favorites-heading">
+          <p className="eyebrow">SAVED PAPERS</p>
+          <h1>收藏</h1>
+          <p>
+            保存值得回看的论文。收藏与论文库一起持久化，不受浏览器或
+            Docker 重启影响。
+          </p>
+        </div>
+
+        <section className="favorites-results" aria-live="polite">
+          <div className="results-heading">
+            <div>
+              <p className="section-kicker">收藏列表</p>
+              <h2>
+                {loading
+                  ? "正在读取…"
+                  : `${formatNumber(payload?.total ?? 0)} 篇论文`}
+              </h2>
+            </div>
+          </div>
+          {error ? (
+            <ErrorState
+              message={error}
+              onRetry={() => setRequestVersion((value) => value + 1)}
+            />
+          ) : loading ? (
+            <LoadingState />
+          ) : payload && payload.items.length > 0 ? (
+            <>
+              <div className="paper-list">
+                {payload.items.map((paper) => (
+                  <PaperCard
+                    key={paper.paper_id}
+                    paper={paper}
+                    hasQuery={false}
+                    searchMode="keyword"
+                    onFavoriteChange={updateFavoriteState}
+                  />
+                ))}
+              </div>
+              <Pagination
+                page={payload.page}
+                totalPages={payload.total_pages}
+                onChange={(nextPage) => {
+                  setPage(nextPage);
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+              />
+            </>
+          ) : (
+            <div className="state-card favorites-empty">
+              <Bookmark size={30} aria-hidden="true" />
+              <h3>还没有收藏论文</h3>
+              <p>在检索结果或随机发现中点击“收藏”，论文会出现在这里。</p>
+              <a className="secondary-button" href="/">
+                返回论文库
+              </a>
+            </div>
+          )}
+        </section>
+      </main>
+
+      <footer className="site-footer">
+        <span>OpenPaper · 个人研究论文库</span>
+      </footer>
     </div>
   );
 }
@@ -904,10 +1123,16 @@ function SettingsPage() {
               <small>系统设置</small>
             </span>
           </a>
-          <a className="header-settings" href="/">
-            <ArrowLeft size={18} aria-hidden="true" />
-            <span>返回论文库</span>
-          </a>
+          <div className="header-actions">
+            <a className="header-settings" href="/favorites">
+              <Bookmark size={18} aria-hidden="true" />
+              <span>收藏</span>
+            </a>
+            <a className="header-settings" href="/">
+              <ArrowLeft size={18} aria-hidden="true" />
+              <span>返回论文库</span>
+            </a>
+          </div>
         </div>
       </header>
 
@@ -1415,8 +1640,26 @@ function FilterPanel({
                       </strong>
                       <small title={venue.name}>{venue.name}</small>
                     </span>
-                    <span className="venue-count">
-                      {formatNumber(venue.count)}
+                    <span className="venue-count-wrap">
+                      {venue.updated_today && (
+                        <span
+                          className="venue-update-indicator"
+                          role="img"
+                          aria-label={`今日更新 ${venue.today_update_count} 篇`}
+                          title={`今日更新 ${venue.today_update_count} 篇`}
+                        >
+                          <span
+                            className="venue-update-dot"
+                            aria-hidden="true"
+                          />
+                          <span className="visually-hidden">
+                            今日更新 {venue.today_update_count} 篇
+                          </span>
+                        </span>
+                      )}
+                      <span className="venue-count">
+                        {formatNumber(venue.count)}
+                      </span>
                     </span>
                   </label>
                 );
@@ -1429,14 +1672,87 @@ function FilterPanel({
   );
 }
 
+function FavoriteButton({
+  paper,
+  onChange,
+}: {
+  paper: Paper;
+  onChange?: (paperId: string, isFavorite: boolean) => void;
+}) {
+  const [isFavorite, setIsFavorite] = useState(paper.is_favorite);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsFavorite(paper.is_favorite);
+    setError(null);
+  }, [paper.is_favorite, paper.paper_id]);
+
+  async function toggleFavorite() {
+    if (pending) return;
+    const previous = isFavorite;
+    const next = !previous;
+    setIsFavorite(next);
+    setPending(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/favorites/${encodeURIComponent(paper.paper_id)}`,
+        { method: next ? "PUT" : "DELETE" },
+      );
+      if (!response.ok) throw new Error(await readApiError(response));
+      const payload = (await response.json()) as {
+        paper_id: string;
+        is_favorite: boolean;
+      };
+      setIsFavorite(payload.is_favorite);
+      onChange?.(payload.paper_id, payload.is_favorite);
+    } catch (reason) {
+      setIsFavorite(previous);
+      setError(
+        reason instanceof Error ? reason.message : "收藏操作失败，请重试。",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="favorite-control">
+      <button
+        className={`favorite-button${isFavorite ? " is-favorite" : ""}`}
+        type="button"
+        onClick={toggleFavorite}
+        disabled={pending}
+        aria-pressed={isFavorite}
+        aria-label={isFavorite ? `取消收藏 ${paper.title}` : `收藏 ${paper.title}`}
+      >
+        <Bookmark
+          size={16}
+          fill={isFavorite ? "currentColor" : "none"}
+          aria-hidden="true"
+        />
+        <span>{pending ? "保存中" : isFavorite ? "已收藏" : "收藏"}</span>
+      </button>
+      {error && (
+        <span className="favorite-error" role="alert">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function PaperCard({
   paper,
   hasQuery,
   searchMode,
+  onFavoriteChange,
 }: {
   paper: Paper;
   hasQuery: boolean;
   searchMode: SearchMode;
+  onFavoriteChange?: (paperId: string, isFavorite: boolean) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const matchedPositions = new Set(
@@ -1459,6 +1775,9 @@ function PaperCard({
         </span>
         {paper.publication_status === "provisional" && (
           <span className="provisional-tag">预收录</span>
+        )}
+        {paper.updated_today && (
+          <span className="today-update-tag">今日更新</span>
         )}
         <span>{paper.venue}</span>
         <span>{paper.year}</span>
@@ -1566,21 +1885,24 @@ function PaperCard({
             </a>
           )}
         </div>
-        {canExpand && (
-          <button
-            className="expand-button"
-            type="button"
-            onClick={() => setExpanded((value) => !value)}
-            aria-expanded={expanded}
-          >
-            {expanded ? "收起摘要" : "展开全文"}
-            {expanded ? (
-              <ChevronUp size={16} aria-hidden="true" />
-            ) : (
-              <ChevronDown size={16} aria-hidden="true" />
-            )}
-          </button>
-        )}
+        <div className="paper-action-controls">
+          <FavoriteButton paper={paper} onChange={onFavoriteChange} />
+          {canExpand && (
+            <button
+              className="expand-button"
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              aria-expanded={expanded}
+            >
+              {expanded ? "收起摘要" : "展开摘要"}
+              {expanded ? (
+                <ChevronUp size={16} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={16} aria-hidden="true" />
+              )}
+            </button>
+          )}
+        </div>
       </div>
     </article>
   );
