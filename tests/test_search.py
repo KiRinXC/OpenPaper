@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -424,6 +424,91 @@ def test_filter_only_search_and_facets(tmp_path: Path) -> None:
         "year",
         "venue",
     ]
+
+
+def test_today_updates_use_shanghai_day_and_sort_first_for_venue(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    inside_timestamp = "2026-08-29T01:00:00+00:00"
+    before_timestamp = "2026-08-28T15:59:59+00:00"
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            """
+            UPDATE papers
+            SET content_updated_at = ?
+            WHERE dblp_key = 'conf/ccs/Example24'
+            """,
+            (inside_timestamp,),
+        )
+        connection.execute(
+            """
+            UPDATE papers
+            SET title = 'Trusted Execution Legacy Reference',
+                abstract = 'Trusted execution legacy reference.',
+                author_names = 'Alice Smith',
+                authors_json = ?,
+                is_in_scope = 1,
+                scope_reason = 'main_proceedings'
+            WHERE dblp_key = 'conf/ccs/Workshop24'
+            """,
+            (json.dumps([{"position": 1, "name": "Alice Smith"}]),),
+        )
+        connection.execute(
+            """
+            UPDATE papers
+            SET content_updated_at = ?
+            WHERE dblp_key = 'conf/ccs/Workshop24'
+            """,
+            (before_timestamp,),
+        )
+    connection.close()
+    _populate_author_tables(database)
+    ensure_search_schema(database, rebuild=True)
+    now = datetime(
+        2026,
+        8,
+        29,
+        12,
+        0,
+        tzinfo=timezone(timedelta(hours=8)),
+    )
+
+    facets = get_search_facets(database, now=now)
+    ccs = next(item for item in facets["venues"] if item["id"] == "CCS")
+    unqueried = search_papers(database, venues=["CCS"], now=now)
+    keyword = search_papers(
+        database,
+        query="trusted execution",
+        venues=["CCS"],
+        now=now,
+    )
+    author = search_papers(
+        database,
+        query="Alice Smith",
+        mode="author",
+        venues=["CCS"],
+        now=now,
+    )
+
+    assert ccs["updated_today"] is True
+    assert ccs["today_update_count"] == 1
+    for result in (unqueried, keyword, author):
+        assert result["items"][0]["dblp_key"] == "conf/ccs/Example24"
+        assert result["items"][0]["updated_today"] is True
+        assert result["items"][0]["content_updated_at"] == inside_timestamp
+        assert result["items"][1]["updated_today"] is False
+
+    next_day = now + timedelta(days=1)
+    next_facets = get_search_facets(database, now=next_day)
+    next_ccs = next(
+        item for item in next_facets["venues"] if item["id"] == "CCS"
+    )
+    assert next_ccs["updated_today"] is False
+    assert next_ccs["today_update_count"] == 0
 
 
 def test_random_paper_has_abstract_and_respects_settings(

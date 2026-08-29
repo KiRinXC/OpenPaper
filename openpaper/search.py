@@ -9,6 +9,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from openpaper.activity import (
+    ActivityError,
+    ensure_activity_schema,
+    local_day_utc_bounds,
+)
 from openpaper.text import normalize_abstract_text
 
 
@@ -95,6 +100,7 @@ def ensure_search_schema(
             """
         ).fetchone() is not None
         with connection:
+            ensure_activity_schema(connection)
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_papers_search_filters
@@ -237,10 +243,18 @@ def ensure_search_schema(
         connection.close()
 
 
-def get_search_facets(database_path: Path) -> dict[str, Any]:
+def get_search_facets(
+    database_path: Path,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
     try:
+        today_start, today_end = local_day_utc_bounds(
+            connection,
+            now=now,
+        )
         active_join, active_scope, active_parameters = (
             _active_scope_query_parts(connection)
         )
@@ -259,6 +273,11 @@ def get_search_facets(database_path: Path) -> dict[str, Any]:
             if _has_column(connection, "papers", "abstract_status")
             else "SUM(p.abstract IS NOT NULL)"
         )
+        today_count = (
+            "SUM(CASE WHEN julianday(p.content_updated_at) >= "
+            "julianday(?) AND julianday(p.content_updated_at) < "
+            "julianday(?) THEN 1 ELSE 0 END)"
+        )
         rows = connection.execute(
             f"""
             SELECT p.year,
@@ -267,14 +286,15 @@ def get_search_facets(database_path: Path) -> dict[str, Any]:
                    MAX(p.area) AS area,
                    {publication_type} AS publication_type,
                    COUNT(*) AS paper_count,
-                   {abstract_count} AS with_abstract
+                   {abstract_count} AS with_abstract,
+                   {today_count} AS today_update_count
             FROM papers AS p {index_hint}
             {active_join}
             WHERE p.is_in_scope = 1
               AND {active_scope}
             GROUP BY p.year, p.venue
             """,
-            active_parameters,
+            (today_start, today_end, *active_parameters),
         ).fetchall()
 
         years = sorted(
@@ -297,9 +317,17 @@ def get_search_facets(database_path: Path) -> dict[str, Any]:
                     "area": row["area"],
                     "publication_type": row["publication_type"],
                     "count": 0,
+                    "today_update_count": 0,
+                    "updated_today": False,
                 },
             )
             venue["count"] += paper_count
+            venue["today_update_count"] += int(
+                row["today_update_count"] or 0
+            )
+            venue["updated_today"] = bool(
+                venue["today_update_count"]
+            )
         area_order = {
             "ai": 1,
             "security": 2,
@@ -320,6 +348,8 @@ def get_search_facets(database_path: Path) -> dict[str, Any]:
             "min_year": min(years) if years else None,
             "max_year": max(years) if years else None,
         }
+    except ActivityError as exc:
+        raise SearchError(str(exc)) from exc
     finally:
         connection.close()
 
@@ -333,6 +363,7 @@ def search_papers(
     venues: Iterable[str] = (),
     page: int = 1,
     page_size: int = 20,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     if page < 1:
         raise SearchError("page must be greater than or equal to 1")
@@ -364,6 +395,11 @@ def search_papers(
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
     try:
+        today_bounds = local_day_utc_bounds(connection, now=now)
+        today_order = _today_order_clause(
+            today_bounds,
+            enabled=bool(venue_values),
+        )
         active_scope, active_parameters = _active_scope_filter(connection)
         filters, parameters = _build_filters(
             year,
@@ -404,7 +440,7 @@ def search_papers(
                 CROSS JOIN papers AS p
                   ON p.dblp_key = author_matches.dblp_key
                 WHERE {filters}
-                ORDER BY p.year DESC, p.venue, p.title
+                ORDER BY {today_order}p.year DESC, p.venue, p.title
                 LIMIT ? OFFSET ?
                 """,
                 (
@@ -461,7 +497,7 @@ def search_papers(
                   ON p.rowid = papers_fts.rowid
                 WHERE papers_fts MATCH ?
                   AND {filters}
-                ORDER BY relevance, p.year DESC, p.title
+                ORDER BY {today_order}relevance, p.year DESC, p.title
                 LIMIT ? OFFSET ?
                 """,
                 (
@@ -492,7 +528,7 @@ def search_papers(
                        NULL AS abstract_snippet
                 FROM papers AS p
                 WHERE {filters}
-                ORDER BY p.year DESC, p.venue, p.title
+                ORDER BY {today_order}p.year DESC, p.venue, p.title
                 LIMIT ? OFFSET ?
                 """,
                 (*parameters, page_size, offset),
@@ -501,7 +537,7 @@ def search_papers(
             connection,
             [row["dblp_key"] for row in rows],
         )
-    except sqlite3.OperationalError as exc:
+    except (sqlite3.OperationalError, ActivityError) as exc:
         raise SearchError(f"search query failed: {exc}") from exc
     finally:
         connection.close()
@@ -520,6 +556,7 @@ def search_papers(
                 row,
                 affiliations.get(row["dblp_key"], ()),
                 matched_authors.get(row["dblp_key"], ()),
+                today_bounds=today_bounds,
             )
             for row in rows
         ],
@@ -530,12 +567,14 @@ def get_random_paper(
     database_path: Path,
     *,
     rng: Any | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any] | None:
     if rng is None:
         rng = random.SystemRandom()
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
     try:
+        today_bounds = local_day_utc_bounds(connection, now=now)
         active_join, active_scope, active_parameters = (
             _active_scope_query_parts(connection)
         )
@@ -696,15 +735,24 @@ def get_random_paper(
         return _serialize_paper(
             row,
             affiliations.get(row["dblp_key"], ()),
+            today_bounds=today_bounds,
         )
+    except ActivityError as exc:
+        raise SearchError(str(exc)) from exc
     finally:
         connection.close()
 
 
-def get_paper(database_path: Path, dblp_key: str) -> dict[str, Any] | None:
+def get_paper(
+    database_path: Path,
+    dblp_key: str,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
     try:
+        today_bounds = local_day_utc_bounds(connection, now=now)
         row = connection.execute(
             """
             SELECT p.*,
@@ -722,7 +770,10 @@ def get_paper(database_path: Path, dblp_key: str) -> dict[str, Any] | None:
         return _serialize_paper(
             row,
             affiliations.get(dblp_key, ()),
+            today_bounds=today_bounds,
         )
+    except ActivityError as exc:
+        raise SearchError(str(exc)) from exc
     finally:
         connection.close()
 
@@ -769,6 +820,8 @@ def _serialize_paper(
     row: sqlite3.Row,
     affiliation_rows: Iterable[sqlite3.Row] = (),
     matched_authors: Iterable[dict[str, Any]] = (),
+    *,
+    today_bounds: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     authors: list[dict[str, Any]] = []
     raw_authors = row["authors_json"]
@@ -831,6 +884,11 @@ def _serialize_paper(
                 position,
                 [],
             )
+    content_updated_at = _row_value(
+        row,
+        "content_updated_at",
+        _row_value(row, "updated_at", None),
+    )
     return {
         "dblp_key": row["dblp_key"],
         "paper_id": _row_value(row, "paper_id", row["dblp_key"]),
@@ -886,7 +944,57 @@ def _serialize_paper(
             None,
         ),
         "relevance": row["relevance"],
+        "content_updated_at": content_updated_at,
+        "updated_today": _timestamp_in_bounds(
+            content_updated_at,
+            today_bounds,
+        ),
     }
+
+
+def _today_order_clause(
+    bounds: tuple[str, str],
+    *,
+    enabled: bool,
+) -> str:
+    if not enabled:
+        return ""
+    start, end = (_sql_literal(value) for value in bounds)
+    rank = (
+        "CASE WHEN julianday(p.content_updated_at) >= julianday("
+        f"{start}) AND julianday(p.content_updated_at) < julianday({end}) "
+        "THEN 1 ELSE 0 END"
+    )
+    return (
+        f"{rank} DESC, "
+        f"CASE WHEN {rank} = 1 THEN p.content_updated_at END DESC, "
+    )
+
+
+def _timestamp_in_bounds(
+    value: Any,
+    bounds: tuple[str, str] | None,
+) -> bool:
+    if not value or bounds is None:
+        return False
+    try:
+        timestamp = _parse_timestamp(str(value))
+        start = _parse_timestamp(bounds[0])
+        end = _parse_timestamp(bounds[1])
+    except ValueError:
+        return False
+    return start <= timestamp < end
+
+
+def _parse_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _load_affiliations(
