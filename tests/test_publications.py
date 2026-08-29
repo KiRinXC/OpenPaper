@@ -217,7 +217,7 @@ def test_neurips_schedule_parses_current_cards() -> None:
         """
         <div class="maincard poster" id="maincard_119235">
           <div class="maincardBody">A Current NeurIPS Paper</div>
-          <div class="maincardFooter">Alice Example ? Bob Example</div>
+          <div class="maincardFooter">Alice Example ⋅ Bob Example</div>
         </div>
         """,
         year=2025,

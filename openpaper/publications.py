@@ -1948,7 +1948,10 @@ def _split_icml_authors(value: str) -> list[str]:
         name
         for name in (
             " ".join(part.split())
-            for part in re.split(r"\s*(?:\?|\u2022|•)\s*", value)
+            for part in re.split(
+                r"\s*(?:\?|\u00b7|\u2022|\u22c5)\s*",
+                value,
+            )
         )
         if name
     ]
