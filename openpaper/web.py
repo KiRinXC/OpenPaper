@@ -6,10 +6,16 @@ from urllib.parse import unquote
 
 from openpaper.search import (
     SearchError,
+    get_favorite_papers,
     get_paper,
     get_random_paper,
     get_search_facets,
     search_papers,
+)
+from openpaper.favorites import (
+    FavoriteError,
+    FavoritePaperNotFound,
+    set_favorite,
 )
 from openpaper.settings import (
     SettingsError,
@@ -45,10 +51,24 @@ def create_app(
 
     app = FastAPI(
         title="OpenPaper",
-        description="Local read-only API for the OpenPaper research library.",
+        description="Local API for the OpenPaper research library.",
         version="0.2.0",
     )
     ensure_system_schema(database_path, config_path)
+
+    def favorite_response(paper_id: str, *, favorite: bool):
+        try:
+            return set_favorite(
+                database_path,
+                paper_id,
+                favorite=favorite,
+            )
+        except FavoritePaperNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except FavoriteError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -98,6 +118,27 @@ def create_app(
             )
         except SearchError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/favorites")
+    def favorites(page: int = 1, page_size: int = 20):
+        try:
+            return get_favorite_papers(
+                database_path,
+                page=page,
+                page_size=page_size,
+            )
+        except SearchError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    @app.put("/api/favorites/{paper_id}")
+    def add_favorite(paper_id: str):
+        return favorite_response(paper_id, favorite=True)
+
+    @app.delete("/api/favorites/{paper_id}")
+    def remove_favorite(paper_id: str):
+        return favorite_response(paper_id, favorite=False)
 
     @app.get("/api/papers/{dblp_key:path}")
     def paper(dblp_key: str):

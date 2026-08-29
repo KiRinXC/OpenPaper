@@ -15,6 +15,7 @@ from openpaper.venues import (
     load_venue_config,
 )
 from openpaper.activity import ensure_activity_schema
+from openpaper.favorites import ensure_favorite_schema
 from openpaper.publications import ensure_publication_schema
 
 
@@ -42,6 +43,7 @@ def ensure_system_schema(
         with connection:
             ensure_publication_schema(connection)
             ensure_activity_schema(connection)
+            ensure_favorite_schema(connection)
             paper_columns = {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(papers)")

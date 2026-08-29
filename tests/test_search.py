@@ -13,6 +13,8 @@ from openpaper.affiliations import (
     normalize_person_name,
 )
 from openpaper.activity import ensure_activity_schema
+from openpaper.favorites import set_favorite
+from openpaper.publications import _rekey_paper
 from openpaper.search import (
     SearchError,
     _weighted_choice,
@@ -20,6 +22,8 @@ from openpaper.search import (
     build_fts_query,
     build_keyword_fts_query,
     ensure_search_schema,
+    get_favorite_papers,
+    get_paper,
     get_random_paper,
     get_search_facets,
     search_papers,
@@ -1277,6 +1281,92 @@ def test_search_requires_existing_index(tmp_path: Path) -> None:
 
     with pytest.raises(SearchError, match="search index is missing"):
         search_papers(database, query="trusted")
+
+
+def test_favorites_persist_and_survive_dblp_rekey(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    _add_provisional_ccs_paper(database)
+
+    saved = set_favorite(database, "op_recent_ccs", favorite=True)
+    repeated = set_favorite(database, "op_recent_ccs", favorite=True)
+    connection = sqlite3.connect(database)
+    with connection:
+        _rekey_paper(
+            connection,
+            "local/op_recent_ccs",
+            "conf/ccs/Rekeyed26",
+        )
+    connection.close()
+
+    listed = get_favorite_papers(database)
+    detail = get_paper(database, "conf/ccs/Rekeyed26")
+
+    assert saved == {"paper_id": "op_recent_ccs", "is_favorite": True}
+    assert repeated == saved
+    assert listed["total"] == 1
+    assert listed["items"][0]["dblp_key"] == "conf/ccs/Rekeyed26"
+    assert listed["items"][0]["is_favorite"] is True
+    assert detail is not None
+    assert detail["is_favorite"] is True
+
+    removed = set_favorite(database, "op_recent_ccs", favorite=False)
+    assert removed == {"paper_id": "op_recent_ccs", "is_favorite": False}
+    assert get_favorite_papers(database)["items"] == []
+
+
+def test_favorites_api_is_idempotent_and_validates_requests(
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    ensure_search_schema(database)
+    client = TestClient(
+        create_app(
+            database_path=database,
+            frontend_path=tmp_path / "frontend",
+        )
+    )
+    paper = client.get("/api/papers/conf/ccs/Example24").json()
+    paper_id = paper["paper_id"]
+
+    first = client.put(f"/api/favorites/{paper_id}")
+    repeated = client.put(f"/api/favorites/{paper_id}")
+    listed = client.get("/api/favorites")
+    searched = client.get(
+        "/api/search",
+        params={"q": "trusted execution"},
+    )
+    favorited_detail = client.get("/api/papers/conf/ccs/Example24")
+    favorited_random = get_random_paper(
+        database,
+        rng=StubRandom([0.0, 0.0]),
+    )
+    missing = client.put("/api/favorites/op_missing")
+    bad_page = client.get("/api/favorites", params={"page": 0})
+    bad_size = client.get("/api/favorites", params={"page_size": 51})
+    removed = client.delete(f"/api/favorites/{paper_id}")
+    removed_again = client.delete(f"/api/favorites/{paper_id}")
+
+    assert paper["is_favorite"] is False
+    assert first.status_code == 200
+    assert repeated.json() == first.json()
+    assert first.json() == {"paper_id": paper_id, "is_favorite": True}
+    assert listed.status_code == 200
+    assert listed.json()["items"][0]["is_favorite"] is True
+    assert searched.json()["items"][0]["is_favorite"] is True
+    assert favorited_detail.json()["is_favorite"] is True
+    assert favorited_random is not None
+    assert favorited_random["is_favorite"] is True
+    assert missing.status_code == 404
+    assert bad_page.status_code == 400
+    assert bad_size.status_code == 400
+    assert removed.json() == {"paper_id": paper_id, "is_favorite": False}
+    assert removed_again.json() == removed.json()
 
 
 def test_local_web_api(tmp_path: Path) -> None:

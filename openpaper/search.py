@@ -14,6 +14,8 @@ from openpaper.activity import (
     ensure_activity_schema,
     local_day_utc_bounds,
 )
+from openpaper.favorites import ensure_favorite_schema
+from openpaper.publications import ensure_publication_schema
 from openpaper.text import normalize_abstract_text
 
 
@@ -100,7 +102,9 @@ def ensure_search_schema(
             """
         ).fetchone() is not None
         with connection:
+            ensure_publication_schema(connection)
             ensure_activity_schema(connection)
+            ensure_favorite_schema(connection)
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_papers_search_filters
@@ -537,6 +541,10 @@ def search_papers(
             connection,
             [row["dblp_key"] for row in rows],
         )
+        favorite_ids = _load_favorite_ids(
+            connection,
+            [_row_value(row, "paper_id", row["dblp_key"]) for row in rows],
+        )
     except (sqlite3.OperationalError, ActivityError) as exc:
         raise SearchError(f"search query failed: {exc}") from exc
     finally:
@@ -557,6 +565,10 @@ def search_papers(
                 affiliations.get(row["dblp_key"], ()),
                 matched_authors.get(row["dblp_key"], ()),
                 today_bounds=today_bounds,
+                is_favorite=(
+                    _row_value(row, "paper_id", row["dblp_key"])
+                    in favorite_ids
+                ),
             )
             for row in rows
         ],
@@ -732,10 +744,18 @@ def get_random_paper(
             connection,
             [row["dblp_key"]],
         )
+        favorite_ids = _load_favorite_ids(
+            connection,
+            [_row_value(row, "paper_id", row["dblp_key"])],
+        )
         return _serialize_paper(
             row,
             affiliations.get(row["dblp_key"], ()),
             today_bounds=today_bounds,
+            is_favorite=(
+                _row_value(row, "paper_id", row["dblp_key"])
+                in favorite_ids
+            ),
         )
     except ActivityError as exc:
         raise SearchError(str(exc)) from exc
@@ -767,10 +787,18 @@ def get_paper(
         if row is None:
             return None
         affiliations = _load_affiliations(connection, [dblp_key])
+        favorite_ids = _load_favorite_ids(
+            connection,
+            [_row_value(row, "paper_id", row["dblp_key"])],
+        )
         return _serialize_paper(
             row,
             affiliations.get(dblp_key, ()),
             today_bounds=today_bounds,
+            is_favorite=(
+                _row_value(row, "paper_id", row["dblp_key"])
+                in favorite_ids
+            ),
         )
     except ActivityError as exc:
         raise SearchError(str(exc)) from exc
@@ -822,6 +850,7 @@ def _serialize_paper(
     matched_authors: Iterable[dict[str, Any]] = (),
     *,
     today_bounds: tuple[str, str] | None = None,
+    is_favorite: bool = False,
 ) -> dict[str, Any]:
     authors: list[dict[str, Any]] = []
     raw_authors = row["authors_json"]
@@ -949,6 +978,111 @@ def _serialize_paper(
             content_updated_at,
             today_bounds,
         ),
+        "is_favorite": is_favorite,
+    }
+
+
+def get_favorite_papers(
+    database_path: Path,
+    *,
+    page: int = 1,
+    page_size: int = 20,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    if page < 1:
+        raise SearchError("page must be greater than or equal to 1")
+    if page_size < 1 or page_size > 50:
+        raise SearchError("page_size must be between 1 and 50")
+    connection = _open_read_only(database_path)
+    connection.row_factory = sqlite3.Row
+    try:
+        today_bounds = local_day_utc_bounds(connection, now=now)
+        table_exists = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'favorites'
+            """
+        ).fetchone()
+        if table_exists is None:
+            return {
+                "page": page,
+                "page_size": page_size,
+                "total": 0,
+                "total_pages": 1,
+                "items": [],
+            }
+        total = int(
+            connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM favorites AS f
+                JOIN papers AS p ON p.paper_id = f.paper_id
+                WHERE p.is_in_scope = 1
+                """
+            ).fetchone()[0]
+        )
+        rows = connection.execute(
+            """
+            SELECT p.*,
+                   NULL AS relevance,
+                   NULL AS title_snippet,
+                   NULL AS abstract_snippet
+            FROM favorites AS f
+            JOIN papers AS p ON p.paper_id = f.paper_id
+            WHERE p.is_in_scope = 1
+            ORDER BY f.created_at DESC, f.paper_id
+            LIMIT ? OFFSET ?
+            """,
+            (page_size, (page - 1) * page_size),
+        ).fetchall()
+        affiliations = _load_affiliations(
+            connection,
+            [row["dblp_key"] for row in rows],
+        )
+        return {
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "total_pages": max(1, (total + page_size - 1) // page_size),
+            "items": [
+                _serialize_paper(
+                    row,
+                    affiliations.get(row["dblp_key"], ()),
+                    today_bounds=today_bounds,
+                    is_favorite=True,
+                )
+                for row in rows
+            ],
+        }
+    except ActivityError as exc:
+        raise SearchError(str(exc)) from exc
+    finally:
+        connection.close()
+
+
+def _load_favorite_ids(
+    connection: sqlite3.Connection,
+    paper_ids: Sequence[str],
+) -> set[str]:
+    normalized = tuple(dict.fromkeys(str(value) for value in paper_ids))
+    if not normalized:
+        return set()
+    table_exists = connection.execute(
+        """
+        SELECT 1 FROM sqlite_master
+        WHERE type = 'table' AND name = 'favorites'
+        """
+    ).fetchone()
+    if table_exists is None:
+        return set()
+    placeholders = ", ".join("?" for _ in normalized)
+    return {
+        str(row[0])
+        for row in connection.execute(
+            f"SELECT paper_id FROM favorites "
+            f"WHERE paper_id IN ({placeholders})",
+            normalized,
+        )
     }
 
 
