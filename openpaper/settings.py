@@ -14,6 +14,7 @@ from openpaper.venues import (
     canonicalize_venue_acronym,
     load_venue_config,
 )
+from openpaper.activity import ensure_activity_schema
 from openpaper.publications import ensure_publication_schema
 
 
@@ -40,6 +41,7 @@ def ensure_system_schema(
         connection.execute("PRAGMA synchronous = NORMAL")
         with connection:
             ensure_publication_schema(connection)
+            ensure_activity_schema(connection)
             paper_columns = {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(papers)")

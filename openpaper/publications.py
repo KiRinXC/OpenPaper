@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
 from openpaper.abstracts import normalize_doi, normalize_title
+from openpaper.activity import affiliation_signature, mark_affiliation_change
 from openpaper.text import normalize_abstract_text
 from openpaper.venues import PrepublicationSource, Venue, load_venue_config
 
@@ -1383,6 +1384,7 @@ def _save_official_authors(
             authors=authors,
         )
         return
+    before_affiliations = affiliation_signature(connection, dblp_key)
     connection.execute(
         "DELETE FROM paper_author_affiliations WHERE dblp_key = ?",
         (dblp_key,),
@@ -1489,6 +1491,12 @@ def _save_official_authors(
             dblp_key,
         ),
     )
+    mark_affiliation_change(
+        connection,
+        dblp_key,
+        before_affiliations,
+        now=now,
+    )
 
 
 def _save_affiliations_for_existing_authors(
@@ -1542,6 +1550,7 @@ def _save_affiliations_for_existing_authors(
     if not mappings:
         return
 
+    before_affiliations = affiliation_signature(connection, dblp_key)
     connection.execute(
         "DELETE FROM paper_author_affiliations WHERE dblp_key = ?",
         (dblp_key,),
@@ -1606,6 +1615,12 @@ def _save_affiliations_for_existing_authors(
             now,
             dblp_key,
         ),
+    )
+    mark_affiliation_change(
+        connection,
+        dblp_key,
+        before_affiliations,
+        now=now,
     )
 
 

@@ -12,6 +12,7 @@ from openpaper.affiliations import (
     match_authors,
     normalize_person_name,
 )
+from openpaper.activity import ensure_activity_schema
 from openpaper.search import (
     SearchError,
     _weighted_choice,
@@ -1480,3 +1481,96 @@ def test_affiliations_are_returned_per_author(tmp_path: Path) -> None:
     assert len(partial_item["institutions"]) == 1
     assert partial_item["authors"][0]["affiliations"][0]["ordinal"] == 1
     assert partial_item["authors"][1]["affiliations"] == []
+
+
+def test_affiliation_activity_only_advances_when_displayed_values_change(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    _populate_author_tables(database)
+    paper = {
+        "dblp_key": "conf/ccs/Example24",
+        "doi": "10.1234/activity",
+        "title": "Trusted Execution for Secure Machine Learning.",
+        "year": 2024,
+        "venue": "CCS",
+        "authors_json": json.dumps(
+            [{"position": 1, "name": "Alice Smith"}]
+        ),
+    }
+    work = {
+        "id": "https://openalex.org/W-ACTIVITY",
+        "title": "Trusted Execution for Secure Machine Learning",
+        "publication_year": 2024,
+        "authorships": [
+            {
+                "raw_author_name": "Alice Smith",
+                "author": {"display_name": "Alice Smith"},
+                "institutions": [
+                    {
+                        "id": "https://openalex.org/I-ACTIVITY",
+                        "display_name": "Example University",
+                        "ror": None,
+                        "country_code": None,
+                        "type": "education",
+                    }
+                ],
+                "raw_affiliation_strings": ["Example University"],
+            }
+        ],
+    }
+    connection = sqlite3.connect(database)
+    with connection:
+        ensure_activity_schema(connection)
+        connection.execute(
+            "UPDATE papers SET content_updated_at = ? WHERE dblp_key = ?",
+            ("2020-01-01T00:00:00+00:00", paper["dblp_key"]),
+        )
+    connection.close()
+
+    apply_openalex_affiliation_batch(
+        database,
+        [paper],
+        {"10.1234/activity": work},
+    )
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            "UPDATE papers SET content_updated_at = ? WHERE dblp_key = ?",
+            ("2020-01-02T00:00:00+00:00", paper["dblp_key"]),
+        )
+    connection.close()
+
+    apply_openalex_affiliation_batch(
+        database,
+        [paper],
+        {"10.1234/activity": work},
+    )
+    connection = sqlite3.connect(database)
+    unchanged = connection.execute(
+        "SELECT content_updated_at FROM papers WHERE dblp_key = ?",
+        (paper["dblp_key"],),
+    ).fetchone()[0]
+    connection.close()
+
+    work["authorships"][0]["institutions"][0][
+        "display_name"
+    ] = "Changed University"
+    work["authorships"][0]["raw_affiliation_strings"] = [
+        "Changed University"
+    ]
+    apply_openalex_affiliation_batch(
+        database,
+        [paper],
+        {"10.1234/activity": work},
+    )
+    connection = sqlite3.connect(database)
+    changed = connection.execute(
+        "SELECT content_updated_at FROM papers WHERE dblp_key = ?",
+        (paper["dblp_key"],),
+    ).fetchone()[0]
+    connection.close()
+
+    assert unchanged == "2020-01-02T00:00:00+00:00"
+    assert changed > unchanged

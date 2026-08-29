@@ -809,6 +809,9 @@ def upsert_sqlite(
                 connection,
                 records,
             )
+            from openpaper.activity import ensure_activity_schema
+
+            ensure_activity_schema(connection)
             updated_at = datetime.now(timezone.utc).isoformat()
             connection.executemany(
                 """
@@ -1093,6 +1096,9 @@ def ensure_author_schema(connection: sqlite3.Connection) -> None:
         connection.execute(
             "ALTER TABLE papers ADD COLUMN author_names TEXT"
         )
+    from openpaper.activity import ensure_activity_schema
+
+    ensure_activity_schema(connection)
     connection.executescript(
         """
         CREATE TABLE IF NOT EXISTS authors (

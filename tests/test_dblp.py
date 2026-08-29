@@ -8,6 +8,7 @@ from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
 
+from openpaper.activity import ensure_activity_schema
 from openpaper.dblp import (
     DblpError,
     _upsert_sqlite,
@@ -451,6 +452,57 @@ class DblpTests(unittest.TestCase):
             actual,
             ("Updated title.", "A collected abstract.", "publisher"),
         )
+
+    def test_content_activity_only_advances_for_visible_changes(self) -> None:
+        record = {
+            "dblp_key": "conf/isca/Activity24",
+            "title": "Original activity title.",
+            "venue": "ISCA",
+            "venue_name": "International Symposium on Computer Architecture",
+            "area": "architecture",
+            "tier": "core",
+            "year": 2024,
+            "publication_year": 2024,
+            "event_year": 2024,
+            "doi": "10.1000/activity",
+            "dblp_url": "https://dblp.org/rec/conf/isca/Activity24",
+            "toc_url": "https://dblp.org/db/conf/isca/isca2024",
+            "document_url": "https://doi.org/10.1000/activity",
+            "abstract": None,
+            "abstract_source": None,
+            "metadata_source": "dblp",
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "papers.sqlite3"
+            _upsert_sqlite(database, [record])
+            connection = sqlite3.connect(database)
+            with connection:
+                ensure_activity_schema(connection)
+                connection.execute(
+                    "UPDATE papers SET content_updated_at = ?",
+                    ("2020-01-01T00:00:00+00:00",),
+                )
+            connection.close()
+
+            _upsert_sqlite(database, [record])
+            connection = sqlite3.connect(database)
+            unchanged = connection.execute(
+                "SELECT content_updated_at FROM papers"
+            ).fetchone()[0]
+            connection.close()
+
+            _upsert_sqlite(
+                database,
+                [{**record, "title": "Changed activity title."}],
+            )
+            connection = sqlite3.connect(database)
+            changed = connection.execute(
+                "SELECT content_updated_at FROM papers"
+            ).fetchone()[0]
+            connection.close()
+
+        self.assertEqual(unchanged, "2020-01-01T00:00:00+00:00")
+        self.assertGreater(changed, unchanged)
 
     def test_upsert_authors_writes_relations_and_json(self) -> None:
         record = {

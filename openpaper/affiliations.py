@@ -18,6 +18,11 @@ from openpaper.abstracts import (
     require_api_key,
     title_similarity,
 )
+from openpaper.activity import (
+    affiliation_signature,
+    ensure_activity_schema,
+    mark_affiliation_change,
+)
 from openpaper.dblp import ensure_author_schema
 
 
@@ -111,6 +116,7 @@ def ensure_affiliation_schema(connection: sqlite3.Connection) -> None:
             ON affiliation_attempts (source, status);
         """
     )
+    ensure_activity_schema(connection)
 
 
 def fetch_openalex_affiliation_batch(
@@ -538,6 +544,10 @@ def _apply_openalex_paper(
         authorships = []
     matches = match_authors(authors, authorships)
     outcome["authors_matched"] = len(matches)
+    before_affiliations = affiliation_signature(
+        connection,
+        paper["dblp_key"],
+    )
     connection.execute(
         "DELETE FROM paper_author_affiliations WHERE dblp_key = ?",
         (paper["dblp_key"],),
@@ -595,6 +605,13 @@ def _apply_openalex_paper(
                 ),
             )
             outcome["affiliations_stored"] += 1
+
+    mark_affiliation_change(
+        connection,
+        paper["dblp_key"],
+        before_affiliations,
+        now=now,
+    )
 
     if outcome["authors_with_affiliation"] == len(authors) and authors:
         status = "found"

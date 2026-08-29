@@ -314,6 +314,9 @@ def ensure_abstract_schema(connection: sqlite3.Connection) -> None:
             WHERE doi IS NOT NULL AND doi_source IS NULL
             """
         )
+    from openpaper.activity import ensure_activity_schema
+
+    ensure_activity_schema(connection)
 
 
 def approve_manual_abstract(
