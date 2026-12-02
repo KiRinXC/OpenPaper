@@ -13,6 +13,7 @@ export interface MatchedAuthor {
 }
 
 export type SearchMode = "keyword" | "author";
+export type SearchSort = "auto" | "relevance" | "year_desc" | "year_asc" | "updated";
 
 export interface AuthorAffiliation {
   ordinal: number;
@@ -97,6 +98,7 @@ export interface Facets {
 export interface SearchResponse {
   query: string;
   mode: SearchMode;
+  sort: Exclude<SearchSort, "auto">;
   year: number | null;
   venues: string[];
   page: number;

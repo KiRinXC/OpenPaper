@@ -207,3 +207,30 @@ sh /home/ubuntu/OpenPaper-maintenance/20261201-paper-only/rollback-paper-only.sh
 Web 镜像为 `openpaper:labels-20261202`：
 `sha256:043c6fad1a41c0176442c3dede51d4570c4e3d4495ff384dc0d97b996f3121e3`。
 旧前端及镜像信息保存在 `/home/ubuntu/OpenPaper-maintenance/20261202-labels/`。
+
+## 2026-12-02：会议选择与检索排序
+
+左侧支持按方向整组选取、逐会议多选和“仅看”单个会议，并显示当前选择范围。
+“全部会议”只清除会议限制，保留关键词、年份和排序；“重置检索”才重置全部条件。
+移动端抽屉使用相同操作。翻页后滚动到结果区，避免回到随机推荐区域。
+
+结果支持相关度、年份从新到旧、年份从旧到新和最近内容更新四种排序。
+关键词检索默认按相关度；浏览和作者检索默认按年份从新到旧。
+移除了选择会议时隐式置顶今日更新的行为；更新标记仍可显示。
+排序保存在 URL 中。`/api/search` 新增 `sort` 参数并返回实际生效的排序；
+不支持的参数返回 400，没有可检索关键词时相关度排序回退到年份从新到旧。
+各排序使用稳定的论文 ID 作为最后一项比较条件，保证分页顺序稳定。
+
+验证：212 项 Python 测试通过，TypeScript/Vite 构建通过；Edge 浏览器完成桌面和
+390px 手机视口的整组选、单选、多选、清除范围、排序、翻页重置和 URL 刷新检查。
+生产库只读验证中，安全四会的 `trusted execution` 在四种排序下均为 178 篇，
+查询约 20–40ms；全库浏览／最近更新约 0.6s。实测认证、HTTP 排序参数、无效参数
+400、网关和前端资源均正常。库中仍为 90,878 篇，未扩充会议范围或迁移论文数据。
+
+Web 镜像为 `openpaper:search-controls-20261202`：
+`sha256:e37f3a0c2c378e0ffae32c889c2f9fd03c69a45e2c7f8259420dcc8d956932e3`。
+主前端资源为 `/assets/index-ivWfTU_z.js`。
+本轮只切换 Web；worker 的采集逻辑不涉及此次排序改动。
+旧源码、前端和 Web 镜像记录保存在
+`/home/ubuntu/OpenPaper-maintenance/20261202-search-controls/`。
+其中 `rollback.sh` 恢复旧源码与 Web 镜像并刷新网关，不回滚数据库。

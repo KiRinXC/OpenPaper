@@ -695,10 +695,14 @@ a {
 .desktop-filters {
   position: sticky;
   top: 24px;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  border-radius: var(--radius-md);
 }
 
 .filter-panel {
-  padding: 20px;
+  padding: 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--surface) 65%, transparent);
@@ -724,10 +728,37 @@ a {
 }
 
 .filter-helper {
-  margin: 12px 0 20px;
+  margin: 10px 0 16px;
   color: var(--text-faint);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.scope-all-button {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.scope-all-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 700;
+}
+
+.scope-all-button span + span {
+  font-size: 10px;
 }
 
 .text-button {
@@ -782,7 +813,7 @@ a {
 
 .venue-group {
   min-width: 0;
-  margin: 0 0 22px;
+  margin: 0 0 14px;
   padding: 0;
   border: 0;
 }
@@ -793,21 +824,80 @@ a {
 
 .venue-group legend {
   width: 100%;
-  margin-bottom: 7px;
-  padding: 0 0 7px;
+  margin-bottom: 4px;
+  padding: 0;
   border-bottom: 1px solid var(--border);
   color: var(--text-soft);
   font-size: 12px;
   font-weight: 750;
 }
 
+.venue-group-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: 9px;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  text-align: left;
+}
+
+.venue-group-toggle small {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.venue-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.venue-row:hover,
+.venue-row:focus-within {
+  background: var(--surface-muted);
+}
+
+.venue-row.is-selected {
+  background: var(--accent-soft);
+}
+
+.venue-only-button {
+  min-height: 44px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.venue-only-button:hover {
+  background: var(--surface-strong);
+}
+
+.venue-only-button:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
 .venue-option {
   display: grid;
-  min-height: 48px;
+  min-height: 44px;
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
   gap: 9px;
-  margin-top: 2px;
+  margin: 0;
+  padding: 4px;
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
@@ -839,7 +929,8 @@ a {
   color: white;
 }
 
-.venue-option input:checked + .custom-checkbox {
+.venue-option input:checked + .custom-checkbox,
+.custom-checkbox.is-active {
   border-color: var(--accent);
   background: var(--accent);
 }
@@ -912,12 +1003,34 @@ a {
   margin-bottom: 15px;
 }
 
-.sort-label {
+.sort-control {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--text-soft);
   font-size: 12px;
+  flex-shrink: 0;
+}
+
+.sort-control select {
+  min-height: 40px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.sort-helper {
+  margin: -4px 0 16px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.results-panel {
+  scroll-margin-top: 24px;
 }
 
 .paper-list {
@@ -2481,17 +2594,16 @@ a {
   }
 
   .results-heading {
-    align-items: flex-end;
+    align-items: flex-start;
+    flex-wrap: wrap;
   }
 
   .results-heading h2 {
     font-size: 19px;
   }
 
-  .sort-label {
-    max-width: 90px;
-    justify-content: flex-end;
-    text-align: right;
+  .sort-control {
+    margin-left: auto;
   }
 
   .paper-card {

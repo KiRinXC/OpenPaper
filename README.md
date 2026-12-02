@@ -23,6 +23,12 @@ insertion. Removed legacy items are archived outside the business database;
 an identifier-only exclusion registry prevents their reintroduction.
 The interface provides keyword/author, conference, and year controls. Oral and
 poster presentation formats do not exclude an otherwise eligible paper.
+Conference groups can be selected together, and each conference has an
+exclusive-selection action. Clearing the conference selection preserves the
+query and year. Results offer relevance, year descending, year ascending, and
+recent-content-update ordering. Keyword queries default to relevance; browsing
+and author searches default to year descending. Update badges do not change
+the selected order. Sorting and filters are preserved in the URL.
 Old IDs of merged real papers continue to resolve after reviewed deduplication.
 See [SSH research access and catalog rules](docs/agent-access-2026-12-01.md).
 
@@ -75,7 +81,10 @@ The main API endpoints are:
 
 - `GET /api/facets`: available years, sources, and exact coverage counts
 - `GET /api/search`: `mode=keyword|author`, query `q`, `year`, repeated
-  `venue`, and pagination
+  `venue`, `sort=auto|relevance|year_desc|year_asc|updated`, and pagination.
+  The response's `sort` is the effective order; relevance falls back to
+  `year_desc` when there is no searchable keyword query. `updated` orders by
+  meaningful metadata/abstract/affiliation changes, not publication date.
 - `GET /api/papers/random`: one random in-scope paper with an abstract
 - `GET /api/papers/{dblp_key}`: one in-scope paper
 - `GET` and `PUT /api/settings`: read or update the active data scope and

@@ -20,6 +20,11 @@ agent 可以通过 `sudo -n docker compose exec -T web python ...` 使用当前�
 邀请报告、keynote、摘要、期刊展示、demo 说明、附属活动、同场但未选定的其他会议
 不再作为论文保存在业务库中。正式论文以 oral 或 poster 展示不影响收录。
 界面仅提供关键词／作者、会议和年份；没有类型或年份口径下拉框。
+结果可按相关度、年份从新到旧、年份从旧到新或最近内容更新排序。
+`search_papers(..., sort='auto')` 对关键词检索默认按相关度，对浏览／作者检索
+默认按年份从新到旧；还可显式传入 `relevance`、`year_desc`、`year_asc`、
+`updated`。没有可检索关键词时 `relevance` 回退到 `year_desc`。
+会议筛选不再隐式置顶今日更新；日期提示只用于标记，`updated` 由用户主动选择。
 旧 `content_type='all'` 与默认范围相同，不再开放其他学术活动条目。
 
 “预收录”是题录核验的过渡标记：论文已经获会议官方录用，但尚未匹配正式 DBLP

@@ -292,6 +292,7 @@ def create_app(
         page_size: int = 20,
         content_type: str = "default",
         year_basis: str = "catalog",
+        sort: str = "auto",
     ):
         try:
             return search_papers(
@@ -304,6 +305,7 @@ def create_app(
                 page_size=page_size,
                 content_type=content_type,
                 year_basis=year_basis,
+                sort=sort,
             )
         except SearchError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

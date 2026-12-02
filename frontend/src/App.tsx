@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   LogOut,
+  Minus,
   RotateCcw,
   Save,
   Search,
@@ -56,6 +57,7 @@ import type {
   Paper,
   SearchMode,
   SearchResponse,
+  SearchSort,
   SettingsResponse,
   SourceSetting,
   SystemSettings,
@@ -98,9 +100,14 @@ function readUrlState() {
   const parsedYear = Number(params.get("year"));
   const mode: SearchMode =
     params.get("mode") === "author" ? "author" : "keyword";
+  const requestedSort = params.get("sort");
+  const sort: SearchSort = ["relevance", "year_desc", "year_asc", "updated"].includes(requestedSort ?? "")
+    ? requestedSort as SearchSort
+    : "auto";
   return {
     query: params.get("q") ?? "",
     mode,
+    sort,
     year: Number.isInteger(parsedYear) && parsedYear > 0 ? parsedYear : null,
     venues: params.getAll("venue"),
     page: Math.max(1, Number(params.get("page")) || 1),
@@ -322,6 +329,7 @@ function LibraryPage() {
   const [draftQuery, setDraftQuery] = useState(initial.query);
   const [query, setQuery] = useState(initial.query);
   const [mode, setMode] = useState<SearchMode>(initial.mode);
+  const [sort, setSort] = useState<SearchSort>(initial.sort);
   const [year, setYear] = useState<number | null>(initial.year);
   const [venues, setVenues] = useState<string[]>(initial.venues);
   const [page, setPage] = useState(initial.page);
@@ -391,6 +399,7 @@ function LibraryPage() {
     const params = new URLSearchParams();
     if (query) params.set("q", query);
     if (mode !== "keyword") params.set("mode", mode);
+    if (sort !== "auto") params.set("sort", sort);
     if (year) params.set("year", String(year));
     venues.forEach((venue) => params.append("venue", venue));
     if (page > 1) params.set("page", String(page));
@@ -422,7 +431,7 @@ function LibraryPage() {
         }
       });
     return () => controller.abort();
-  }, [mode, page, query, requestVersion, venues, year]);
+  }, [mode, page, query, requestVersion, sort, venues, year]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -473,11 +482,15 @@ function LibraryPage() {
   }
 
   function toggleVenue(venue: string) {
-    setVenues((current) =>
-      current.includes(venue)
-        ? current.filter((item) => item !== venue)
-        : [...current, venue],
+    changeVenues(
+      venues.includes(venue)
+        ? venues.filter((item) => item !== venue)
+        : [...venues, venue],
     );
+  }
+
+  function changeVenues(next: string[]) {
+    setVenues([...new Set(next)]);
     setPage(1);
   }
 
@@ -486,6 +499,7 @@ function LibraryPage() {
     setQuery("");
     setYear(null);
     setVenues([]);
+    setSort("auto");
     setPage(1);
     setMobileFiltersOpen(false);
   }
@@ -525,7 +539,11 @@ function LibraryPage() {
     );
   }
 
-  const hasFilters = Boolean(query || year || venues.length);
+  const hasFilters = Boolean(query || year || venues.length || sort !== "auto");
+  const canRank = mode === "keyword" && /[\p{L}\p{N}_]/u.test(query);
+  const effectiveSort = sort === "auto"
+    ? canRank ? "relevance" : "year_desc"
+    : sort === "relevance" && !canRank ? "year_desc" : sort;
   return (
     <div className="app-shell">
       <header className="site-header">
@@ -754,11 +772,11 @@ function LibraryPage() {
               aria-expanded={mobileFiltersOpen}
             >
               <Filter size={18} aria-hidden="true" />
-              选择来源
+              选择会议
               {venues.length > 0 && <span>{venues.length}</span>}
             </button>
             {venues.length > 0 && (
-              <div className="active-venue-list" aria-label="已选择来源">
+              <div className="active-venue-list" aria-label="已选择会议">
                 {venues.map((venue) => (
                   <button
                     key={venue}
@@ -772,6 +790,12 @@ function LibraryPage() {
                 ))}
               </div>
             )}
+            {hasFilters && (
+              <button className="text-button" type="button" onClick={resetFilters}>
+                <RotateCcw size={14} aria-hidden="true" />
+                重置检索
+              </button>
+            )}
           </div>
         </form>
 
@@ -782,8 +806,7 @@ function LibraryPage() {
               loading={facetsLoading}
               selected={venues}
               onToggle={toggleVenue}
-              onReset={resetFilters}
-              hasFilters={hasFilters}
+              onChange={changeVenues}
               idPrefix="desktop"
             />
           </aside>
@@ -800,17 +823,27 @@ function LibraryPage() {
                       : `找到 ${formatNumber(results?.total ?? 0)} 篇论文`}
                 </h2>
               </div>
-              <span className="sort-label">
+              <label className="sort-control" htmlFor="result-sort">
                 <SlidersHorizontal size={16} aria-hidden="true" />
-                {query && mode === "keyword"
-                  ? venues.length > 0
-                    ? "今日更新优先 · 相关度"
-                    : "按相关度排序"
-                  : venues.length > 0
-                    ? "今日更新优先 · 年份"
-                    : "按年份排序"}
-              </span>
+                <span>排序</span>
+                <select
+                  id="result-sort"
+                  value={effectiveSort}
+                  onChange={(event) => {
+                    setSort(event.target.value as SearchSort);
+                    setPage(1);
+                  }}
+                >
+                  <option value="relevance" disabled={!canRank}>相关度优先</option>
+                  <option value="year_desc">年份：新到旧</option>
+                  <option value="year_asc">年份：旧到新</option>
+                  <option value="updated">最近更新</option>
+                </select>
+              </label>
             </div>
+            {effectiveSort === "updated" && (
+              <p className="sort-helper">按题录、摘要等内容的更新时间排序。</p>
+            )}
 
             {error ? (
               <ErrorState
@@ -837,7 +870,7 @@ function LibraryPage() {
                   totalPages={results.total_pages}
                   onChange={(nextPage) => {
                     setPage(nextPage);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
+                    document.getElementById("results")?.scrollIntoView({ behavior: "smooth", block: "start" });
                   }}
                 />
               </>
@@ -875,7 +908,7 @@ function LibraryPage() {
             <div className="drawer-header">
               <div>
                 <p className="section-kicker">筛选</p>
-                <h2 id="mobile-filter-title">选择来源</h2>
+                <h2 id="mobile-filter-title">选择会议</h2>
               </div>
               <button
                 ref={filterCloseRef}
@@ -892,8 +925,7 @@ function LibraryPage() {
               loading={facetsLoading}
               selected={venues}
               onToggle={toggleVenue}
-              onReset={resetFilters}
-              hasFilters={hasFilters}
+              onChange={changeVenues}
               idPrefix="mobile"
             />
             <button
@@ -1850,8 +1882,7 @@ interface FilterPanelProps {
   loading: boolean;
   selected: string[];
   onToggle: (venue: string) => void;
-  onReset: () => void;
-  hasFilters: boolean;
+  onChange: (venues: string[]) => void;
   idPrefix: string;
 }
 
@@ -1860,8 +1891,7 @@ function FilterPanel({
   loading,
   selected,
   onToggle,
-  onReset,
-  hasFilters,
+  onChange,
   idPrefix,
 }: FilterPanelProps) {
   const grouped = useMemo(
@@ -1877,21 +1907,15 @@ function FilterPanel({
     <div className="filter-panel">
       <div className="filter-title-row">
         <div>
-          <p className="section-kicker">来源范围</p>
-          <h2>{loading ? "正在载入…" : `${facets.length} 个来源`}</h2>
+          <p className="section-kicker">会议范围</p>
+          <h2>{loading ? "正在载入…" : selected.length ? `已选 ${selected.length} 个会议` : `全部 ${facets.length} 个会议`}</h2>
         </div>
-        {!loading && hasFilters && (
-          <button className="text-button" type="button" onClick={onReset}>
-            <RotateCcw size={14} aria-hidden="true" />
-            重置
-          </button>
-        )}
       </div>
       {loading ? (
         <div
           className="filter-loading"
           role="status"
-          aria-label="正在载入来源范围"
+          aria-label="正在载入会议范围"
         >
           <span />
           <strong />
@@ -1901,21 +1925,48 @@ function FilterPanel({
         </div>
       ) : (
         <>
+          <button
+            className="scope-all-button"
+            type="button"
+            aria-pressed={selected.length === 0}
+            onClick={() => onChange([])}
+          >
+            <span>全部会议</span>
+            {selected.length === 0 ? <Check size={16} aria-hidden="true" /> : <span>清除会议筛选</span>}
+          </button>
           <p className="filter-helper">
-            可同时选择多个会议或期刊；不选择则检索全部。
+            点击方向整组选；“仅看”可直接切换到一个会议。
           </p>
-          {Object.entries(grouped).map(([area, venues]) => (
+          {Object.entries(grouped).map(([area, venues]) => {
+            const ids = venues.map((venue) => venue.id);
+            const count = ids.filter((id) => selected.includes(id)).length;
+            const allSelected = count === ids.length;
+            return (
             <fieldset className="venue-group" key={area}>
-              <legend>{AREA_LABELS[area] ?? area}</legend>
+              <legend>
+                <button
+                  type="button"
+                  className="venue-group-toggle"
+                  role="checkbox"
+                  aria-checked={allSelected ? true : count > 0 ? "mixed" : false}
+                  aria-label={`${AREA_LABELS[area] ?? area}全部会议`}
+                  onClick={() => onChange(allSelected
+                    ? selected.filter((id) => !ids.includes(id))
+                    : [...selected, ...ids])}
+                >
+                  <span className={`custom-checkbox${count ? " is-active" : ""}`} aria-hidden="true">
+                    {allSelected ? <Check size={14} /> : count > 0 ? <Minus size={14} /> : null}
+                  </span>
+                  <span>{AREA_LABELS[area] ?? area}</span>
+                  <small>{count ? `${count} / ${ids.length}` : `${ids.length} 个`}</small>
+                </button>
+              </legend>
               {venues.map((venue) => {
                 const checked = selected.includes(venue.id);
                 const inputId = `${idPrefix}-venue-${venue.id}`;
                 return (
-                  <label
-                    className="venue-option"
-                    key={venue.id}
-                    htmlFor={inputId}
-                  >
+                  <div className={`venue-row${checked ? " is-selected" : ""}`} key={venue.id}>
+                  <label className="venue-option" htmlFor={inputId} title={venue.name}>
                     <input
                       id={inputId}
                       type="checkbox"
@@ -1926,15 +1977,7 @@ function FilterPanel({
                       {checked && <Check size={14} />}
                     </span>
                     <span className="venue-copy">
-                      <strong>
-                        {venue.id}
-                        <em>
-                          {venue.publication_type === "journal"
-                            ? "期刊"
-                            : "会议"}
-                        </em>
-                      </strong>
-                      <small title={venue.name}>{venue.name}</small>
+                      <strong>{venue.id}</strong>
                     </span>
                     <span className="venue-count-wrap">
                       {venue.updated_today && (
@@ -1953,15 +1996,24 @@ function FilterPanel({
                           </span>
                         </span>
                       )}
-                      <span className="venue-count">
+                      <span className="venue-count" title="该会议在论文库中的总篇数">
                         {formatNumber(venue.count)}
                       </span>
                     </span>
                   </label>
+                  <button
+                    className="venue-only-button"
+                    type="button"
+                    aria-label={`仅看 ${venue.id}`}
+                    disabled={selected.length === 1 && checked}
+                    onClick={() => onChange([venue.id])}
+                  >仅看</button>
+                  </div>
                 );
               })}
             </fieldset>
-          ))}
+            );
+          })}
         </>
       )}
     </div>

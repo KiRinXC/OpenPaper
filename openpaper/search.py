@@ -29,6 +29,7 @@ SEARCH_END_MARKER = "\u0002"
 _SEARCH_TOKEN_PATTERN = re.compile(r"[\w]+(?:[-'][\w]+)*", re.UNICODE)
 _DBLP_AUTHOR_SUFFIX_PATTERN = re.compile(r"\s+\d{4}$")
 SEARCH_MODES = frozenset({"keyword", "author"})
+SEARCH_SORTS = frozenset({"auto", "relevance", "year_desc", "year_asc", "updated"})
 
 
 def _year_weight(
@@ -372,6 +373,7 @@ def search_papers(
     now: datetime | None = None,
     content_type: str = "default",
     year_basis: str = "catalog",
+    sort: str = "auto",
 ) -> dict[str, Any]:
     if page < 1:
         raise SearchError("page must be greater than or equal to 1")
@@ -398,16 +400,27 @@ def search_papers(
         if normalized_mode == "keyword"
         else ""
     )
+    normalized_sort = sort.strip().lower()
+    if normalized_sort not in SEARCH_SORTS:
+        raise SearchError(
+            "sort must be auto, relevance, year_desc, year_asc, or updated"
+        )
+    if normalized_sort == "auto":
+        normalized_sort = "relevance" if fts_query else "year_desc"
+    if normalized_sort == "relevance" and not fts_query:
+        normalized_sort = "year_desc"
+    order = {
+        "relevance": "relevance, p.year DESC, p.title, p.paper_id",
+        "year_desc": "p.year DESC, p.title, p.paper_id",
+        "year_asc": "p.year ASC, p.title, p.paper_id",
+        "updated": "julianday(p.content_updated_at) DESC, p.year DESC, p.title, p.paper_id",
+    }[normalized_sort]
     offset = (page - 1) * page_size
 
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
     try:
         today_bounds = local_day_utc_bounds(connection, now=now)
-        today_order = _today_order_clause(
-            today_bounds,
-            enabled=bool(venue_values),
-        )
         active_scope, active_parameters = _active_scope_filter(connection)
         filters, parameters = _build_filters(
             year,
@@ -452,7 +465,7 @@ def search_papers(
                 CROSS JOIN papers AS p
                   ON p.dblp_key = author_matches.dblp_key
                 WHERE {filters}
-                ORDER BY {today_order}p.year DESC, p.venue, p.title
+                ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
                 (
@@ -511,7 +524,7 @@ def search_papers(
                   ON p.rowid = papers_fts.rowid
                 WHERE papers_fts MATCH ?
                   AND {filters}
-                ORDER BY {today_order}relevance, p.year DESC, p.title
+                ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
                 (
@@ -544,7 +557,7 @@ def search_papers(
                        NULL AS abstract_snippet
                 FROM papers AS p
                 WHERE {filters}
-                ORDER BY {today_order}p.year DESC, p.venue, p.title
+                ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
                 (*parameters, page_size, offset),
@@ -569,6 +582,7 @@ def search_papers(
     return {
         "query": query.strip(),
         "mode": normalized_mode,
+        "sort": normalized_sort,
         "year": year,
         "venues": list(venue_values),
         "page": page,
@@ -1209,25 +1223,6 @@ def _load_favorite_folders(
     }
 
 
-def _today_order_clause(
-    bounds: tuple[str, str],
-    *,
-    enabled: bool,
-) -> str:
-    if not enabled:
-        return ""
-    start, end = (_sql_literal(value) for value in bounds)
-    rank = (
-        "CASE WHEN julianday(p.content_updated_at) >= julianday("
-        f"{start}) AND julianday(p.content_updated_at) < julianday({end}) "
-        "THEN 1 ELSE 0 END"
-    )
-    return (
-        f"{rank} DESC, "
-        f"CASE WHEN {rank} = 1 THEN p.content_updated_at END DESC, "
-    )
-
-
 def _timestamp_in_bounds(
     value: Any,
     bounds: tuple[str, str] | None,
@@ -1248,10 +1243,6 @@ def _parse_timestamp(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
-
-
-def _sql_literal(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
 
 
 def _load_affiliations(

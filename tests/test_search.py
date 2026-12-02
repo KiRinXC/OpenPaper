@@ -437,7 +437,7 @@ def test_filter_only_search_and_facets(tmp_path: Path) -> None:
     ]
 
 
-def test_today_updates_use_shanghai_day_and_sort_first_for_venue(
+def test_recent_update_sort_uses_shanghai_day_for_badges(
     tmp_path: Path,
 ) -> None:
     database = tmp_path / "papers.sqlite3"
@@ -490,12 +490,13 @@ def test_today_updates_use_shanghai_day_and_sort_first_for_venue(
 
     facets = get_search_facets(database, now=now)
     ccs = next(item for item in facets["venues"] if item["id"] == "CCS")
-    unqueried = search_papers(database, venues=["CCS"], now=now)
+    unqueried = search_papers(database, venues=["CCS"], now=now, sort="updated")
     keyword = search_papers(
         database,
         query="trusted execution",
         venues=["CCS"],
         now=now,
+        sort="updated",
     )
     author = search_papers(
         database,
@@ -503,6 +504,7 @@ def test_today_updates_use_shanghai_day_and_sort_first_for_venue(
         mode="author",
         venues=["CCS"],
         now=now,
+        sort="updated",
     )
 
     assert ccs["updated_today"] is True
@@ -520,6 +522,95 @@ def test_today_updates_use_shanghai_day_and_sort_first_for_venue(
     )
     assert next_ccs["updated_today"] is False
     assert next_ccs["today_update_count"] == 0
+
+
+@pytest.fixture
+def sorting_database(tmp_path: Path) -> Path:
+    database = tmp_path / "sorting.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    with sqlite3.connect(database) as connection:
+        for key, title, year, updated in (
+            ("conf/ccs/Example24", "Trusted Execution", 2021, "2026-12-01T10:00:00+08:00"),
+            ("conf/icml/Example23", "Resource Management", 2025, "2026-12-01T01:30:00Z"),
+            ("conf/ccs/Workshop24", "Operating Systems", 2023, "2026-12-02T00:00:00Z"),
+        ):
+            connection.execute(
+                """
+                UPDATE papers SET title = ?, year = ?, publication_year = ?,
+                    content_updated_at = ?, abstract = 'We study trusted execution.',
+                    venue = 'CCS', area = 'security', author_names = 'Alice Smith',
+                    authors_json = ?, is_in_scope = 1, scope_reason = 'main_proceedings',
+                    record_type = 'research'
+                WHERE dblp_key = ?
+                """,
+                (title, year, year, updated,
+                 json.dumps([{"position": 1, "name": "Alice Smith"}]), key),
+            )
+            # Content triggers intentionally timestamp real edits. Set the
+            # historical update time separately after preparing the content.
+            connection.execute(
+                "UPDATE papers SET content_updated_at = ? WHERE dblp_key = ?",
+                (updated, key),
+            )
+    _populate_author_tables(database)
+    ensure_search_schema(database, rebuild=True)
+    return database
+
+
+@pytest.mark.parametrize("venues", [[], ["CCS"]])
+def test_keyword_relevance_is_not_overridden_by_recent_updates(
+    sorting_database: Path, venues: list[str],
+) -> None:
+    result = search_papers(
+        sorting_database, query="trusted execution", venues=venues,
+        now=datetime(2026, 12, 2, 5, tzinfo=timezone.utc),
+    )
+    assert result["sort"] == "relevance"
+    assert result["items"][0]["title"] == "Trusted Execution"
+    assert result["items"][0]["year"] == 2021
+    assert result["items"][0]["updated_today"] is False
+
+
+@pytest.mark.parametrize("mode,query", [
+    ("keyword", "trusted execution"), ("keyword", ""), ("author", "Alice Smith"),
+])
+@pytest.mark.parametrize("sort,years", [
+    ("year_desc", [2025, 2023, 2021]),
+    ("year_asc", [2021, 2023, 2025]),
+    ("updated", [2023, 2021, 2025]),
+])
+def test_search_sorts_and_pagination_agree_across_modes(
+    sorting_database: Path, mode: str, query: str, sort: str, years: list[int],
+) -> None:
+    result = search_papers(
+        sorting_database, query=query, mode=mode, venues=["CCS"], sort=sort,
+    )
+    assert result["sort"] == sort
+    assert [item["year"] for item in result["items"]] == years
+    second_page = search_papers(
+        sorting_database, query=query, mode=mode, venues=["CCS"], sort=sort,
+        page_size=1, page=2,
+    )
+    assert second_page["total"] == 3
+    assert second_page["items"][0]["paper_id"] == result["items"][1]["paper_id"]
+
+
+def test_sort_defaults_fallback_and_api_validation(sorting_database: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    assert search_papers(sorting_database)["sort"] == "year_desc"
+    assert search_papers(sorting_database, sort="relevance")["sort"] == "year_desc"
+    assert search_papers(sorting_database, query="!!!", sort="relevance")["sort"] == "year_desc"
+    assert search_papers(sorting_database, mode="author", query="Alice Smith", sort="relevance")["sort"] == "year_desc"
+    client = TestClient(create_app(database_path=sorting_database))
+    response = client.get("/api/search", params={"sort": "year_asc", "venue": "CCS"})
+    assert response.status_code == 200
+    assert response.json()["sort"] == "year_asc"
+    assert [item["year"] for item in response.json()["items"]] == [2021, 2023, 2025]
+    invalid = client.get("/api/search", params={"sort": "year; DROP TABLE papers"})
+    assert invalid.status_code == 400
+    assert search_papers(sorting_database)["total"] == 3
 
 
 def test_random_paper_has_abstract_and_respects_settings(
