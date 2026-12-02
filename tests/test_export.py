@@ -90,16 +90,16 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(summary["records"]["total"], 1)
         self.assertEqual(
             summary["records"]["associated_proceedings_excluded"],
-            1,
+            0,
         )
-        self.assertEqual(summary["records"]["excluded_non_main"], 1)
+        self.assertEqual(summary["records"]["excluded_non_main"], 0)
         self.assertEqual(
             summary["excluded_by_scope_reason"],
-            {"associated_proceedings": 1},
+            {},
         )
         self.assertEqual(len(papers), 1)
         self.assertEqual(papers[0]["authors"][0]["name"], "Test Author")
-        self.assertEqual(len(associated), 1)
+        self.assertEqual(len(associated), 0)
 
 
 if __name__ == "__main__":

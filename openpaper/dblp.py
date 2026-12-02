@@ -805,13 +805,10 @@ def upsert_sqlite(
                 prepare_dblp_records,
             )
 
-            prepared, report = prepare_dblp_records(
-                connection,
-                records,
-            )
             from openpaper.activity import ensure_activity_schema
 
             ensure_activity_schema(connection)
+            prepared, report = prepare_dblp_records(connection, records)
             updated_at = datetime.now(timezone.utc).isoformat()
             connection.executemany(
                 """
@@ -820,7 +817,7 @@ def upsert_sqlite(
                     title, venue, venue_name, area, tier, year,
                     publication_year, event_year, doi, doi_source, dblp_url,
                     toc_url, document_url, publication_type,
-                    is_in_scope, scope_reason,
+                    is_in_scope, scope_reason, record_type, bibliographic_year, publication_venue,
                     abstract, abstract_source, metadata_source,
                     publication_status, first_seen_at, last_seen_at,
                     updated_at
@@ -830,7 +827,7 @@ def upsert_sqlite(
                     :publication_year, :event_year, :doi, :doi_source,
                     :dblp_url, :toc_url, :document_url, :publication_type,
                     :is_in_scope,
-                    :scope_reason, :abstract, :abstract_source,
+                    :scope_reason, :record_type, :bibliographic_year, :publication_venue, :abstract, :abstract_source,
                     :metadata_source, :publication_status,
                     :first_seen_at, :last_seen_at, :updated_at
                 )
@@ -859,6 +856,9 @@ def upsert_sqlite(
                     publication_type = excluded.publication_type,
                     is_in_scope = excluded.is_in_scope,
                     scope_reason = excluded.scope_reason,
+                    record_type = excluded.record_type,
+                    bibliographic_year = excluded.bibliographic_year,
+                    publication_venue = COALESCE(excluded.publication_venue, papers.publication_venue),
                     metadata_source = excluded.metadata_source,
                     publication_status = 'published',
                     first_seen_at = COALESCE(
@@ -930,8 +930,7 @@ def classify_paper_scope(
                 )
             rows = connection.execute(
                 """
-                SELECT dblp_key, title, venue, year, toc_url,
-                       is_in_scope, scope_reason
+                SELECT *
                 FROM papers
                 ORDER BY dblp_key
                 """
@@ -942,17 +941,16 @@ def classify_paper_scope(
             changed_records = 0
             for row in rows:
                 venue = venue_by_acronym.get(row["venue"])
-                if venue is None:
-                    raise DblpError(
-                        "database contains an unconfigured venue: "
-                        f"{row['venue']}"
-                    )
-                is_in_scope, scope_reason = _classify_record_scope(
-                    venue,
-                    title=row["title"],
-                    toc_url=row["toc_url"],
-                    year=int(row["year"]),
-                )
+                provisional = "publication_status" in row.keys() and row["publication_status"] == "provisional"
+                if venue is None or provisional:
+                    # Official accepted papers do not yet have a DBLP TOC.
+                    is_in_scope, scope_reason = row["is_in_scope"], row["scope_reason"]
+                else:
+                    is_in_scope, scope_reason = _classify_record_scope(venue, title=row["title"], toc_url=row["toc_url"], year=int(row["year"]))
+                if "record_type" in row.keys():
+                    from openpaper.catalog import classified_record
+                    classified = classified_record(connection, {**dict(row), "is_in_scope":int(is_in_scope), "scope_reason":scope_reason})
+                    is_in_scope, scope_reason = classified["is_in_scope"], classified["scope_reason"]
                 counts[scope_reason] += 1
                 counts_by_venue.setdefault(
                     row["venue"],
@@ -1025,6 +1023,14 @@ def upsert_authors(
                     "SELECT 1 FROM papers WHERE dblp_key = ?",
                     (dblp_key,),
                 ).fetchone():
+                    from openpaper.admission import excluded_identity
+                    from openpaper.catalog import resolve_paper_id, table_exists
+                    if table_exists(connection, "ingestion_exclusions") and excluded_identity(connection, "dblp", dblp_key):
+                        continue
+                    if table_exists(connection, "paper_id_aliases") and resolve_paper_id(connection, dblp_key):
+                        continue  # obsolete merged identity; keep canonical authors
+                    if table_exists(connection, "metadata_merge_reviews") and connection.execute("SELECT 1 FROM metadata_merge_reviews WHERE source='dblp' AND external_id=? AND status='pending'", (dblp_key,)).fetchone():
+                        continue
                     raise DblpError(
                         f"author data references an unknown paper: {dblp_key}"
                     )

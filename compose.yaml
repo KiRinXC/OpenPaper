@@ -6,6 +6,11 @@ x-openpaper-service: &openpaper-service
   image: openpaper:local
   restart: unless-stopped
   init: true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
   environment:
     TZ: Asia/Shanghai
   volumes:
@@ -25,6 +30,8 @@ services:
 
   web:
     <<: *openpaper-service
+    env_file:
+      - .env
     command:
       - python
       - -m
@@ -44,7 +51,7 @@ services:
       init:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:${OPENPAPER_PORT:-8000}:8000"
+      - "${OPENPAPER_BIND_ADDRESS:-127.0.0.1}:${OPENPAPER_PORT:-8000}:8000"
     healthcheck:
       test:
         - CMD

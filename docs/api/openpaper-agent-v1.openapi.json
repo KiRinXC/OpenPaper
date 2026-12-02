@@ -1,0 +1,1709 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OpenPaper Agent API — metadata and abstracts",
+    "version": "1.0.0-design.2",
+    "description": "DESIGN CONTRACT ONLY: endpoints are not deployed. Read-only research access to metadata, abstracts and source links. No full-text storage, PDF retrieval, arbitrary SQL or collection-control operations. All operations require a separately issued papers:read Bearer credential."
+  },
+  "x-design-status": "not-implemented",
+  "servers": [
+    {
+      "url": "http://127.0.0.1:18180/api/agent/v1",
+      "description": "Planned URL through an SSH tunnel after implementation. This route namespace is not currently live."
+    }
+  ],
+  "security": [
+    {
+      "AgentBearer": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Agent read access",
+      "description": "Read-only paper operations; POST bodies express queries, not corpus mutations."
+    }
+  ],
+  "paths": {
+    "/status": {
+      "get": {
+        "operationId": "get_library_status",
+        "summary": "Inspect corpus coverage, scope, freshness and content limitations",
+        "tags": [
+          "Agent read access"
+        ],
+        "x-required-scope": "papers:read",
+        "responses": {
+          "200": {
+            "description": "Successful read. Response includes no full-text content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired Bearer token. Browser cookies are not accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string",
+                  "const": "Bearer"
+                },
+                "description": "Bearer challenge"
+              }
+            }
+          },
+          "403": {
+            "description": "Permission/scope denied or a cursor belongs to another token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Paper not found, or the agent API is disabled/unconfigured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or response exceeds the byte budget; use a smaller request or batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, malformed cursor, unknown venue or too many search terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/concurrency limit exceeded. Respect Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable/busy, query timed out, or required library scope/schema missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/search": {
+      "post": {
+        "operationId": "search_papers",
+        "summary": "Search titles and abstracts or continue a bounded search session",
+        "tags": [
+          "Agent read access"
+        ],
+        "x-required-scope": "papers:read",
+        "responses": {
+          "200": {
+            "description": "Ranked summary results from this search session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired Bearer token. Browser cookies are not accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string",
+                  "const": "Bearer"
+                },
+                "description": "Bearer challenge"
+              }
+            }
+          },
+          "403": {
+            "description": "Permission/scope denied or a cursor belongs to another token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Paper not found, or the agent API is disabled/unconfigured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active library scope changed since search creation; restart the search.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Search session expired, was evicted, or was lost during restart.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or response exceeds the byte budget; use a smaller request or batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, malformed cursor, unknown venue or too many search terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/concurrency limit exceeded. Respect Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable/busy, query timed out, or required library scope/schema missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "description": "Initial queries materialize up to 1,000 ranked summaries in a bounded 15-minute cache. Cursors are caller-bound and signed. No cross-request SQLite transaction is retained. Scope changes invalidate existing sessions."
+      }
+    },
+    "/papers/{paper_id}": {
+      "get": {
+        "operationId": "get_paper",
+        "summary": "Read current metadata, complete abstract and provenance by stable ID",
+        "tags": [
+          "Agent read access"
+        ],
+        "x-required-scope": "papers:read",
+        "responses": {
+          "200": {
+            "description": "Successful read. Response includes no full-text content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaperResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired Bearer token. Browser cookies are not accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string",
+                  "const": "Bearer"
+                },
+                "description": "Bearer challenge"
+              }
+            }
+          },
+          "403": {
+            "description": "Permission/scope denied or a cursor belongs to another token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Paper not found, or the agent API is disabled/unconfigured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or response exceeds the byte budget; use a smaller request or batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, malformed cursor, unknown venue or too many search terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/concurrency limit exceeded. Respect Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable/busy, query timed out, or required library scope/schema missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+            }
+          }
+        ]
+      }
+    },
+    "/papers/batch": {
+      "post": {
+        "operationId": "get_papers",
+        "summary": "Read at most 20 current paper records, preserving request order",
+        "tags": [
+          "Agent read access"
+        ],
+        "x-required-scope": "papers:read",
+        "responses": {
+          "200": {
+            "description": "Successful read. Response includes no full-text content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired Bearer token. Browser cookies are not accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string",
+                  "const": "Bearer"
+                },
+                "description": "Bearer challenge"
+              }
+            }
+          },
+          "403": {
+            "description": "Permission/scope denied or a cursor belongs to another token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Paper not found, or the agent API is disabled/unconfigured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or response exceeds the byte budget; use a smaller request or batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, malformed cursor, unknown venue or too many search terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/concurrency limit exceeded. Respect Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable/busy, query timed out, or required library scope/schema missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/citations": {
+      "post": {
+        "operationId": "export_citations",
+        "summary": "Format known bibliographic fields for at most 50 papers",
+        "tags": [
+          "Agent read access"
+        ],
+        "x-required-scope": "papers:read",
+        "responses": {
+          "200": {
+            "description": "Successful read. Response includes no full-text content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CitationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired Bearer token. Browser cookies are not accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string",
+                  "const": "Bearer"
+                },
+                "description": "Bearer challenge"
+              }
+            }
+          },
+          "403": {
+            "description": "Permission/scope denied or a cursor belongs to another token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Paper not found, or the agent API is disabled/unconfigured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request or response exceeds the byte budget; use a smaller request or batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input, malformed cursor, unknown venue or too many search terms.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate/concurrency limit exceeded. Respect Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable/busy, query timed out, or required library scope/schema missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "description": "Seconds before retrying"
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CitationRequest"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "AgentBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Opaque high-entropy, independently revocable read-only token. Do not use a browser password or a browser session cookie."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "request_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message",
+              "request_id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      },
+      "Scope": {
+        "type": "object",
+        "properties": {
+          "year_from": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "year_to": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "venues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "year_from",
+          "year_to",
+          "venues"
+        ],
+        "additionalProperties": false
+      },
+      "Filters": {
+        "type": "object",
+        "properties": {
+          "year_from": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "year_to": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "venues": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "maxItems": 50,
+            "uniqueItems": true,
+            "description": "Canonical venue names from status. Requested filters are intersected with active library scope."
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "maxItems": 8,
+            "uniqueItems": true,
+            "description": "Match any listed author using the existing whole-name/disambiguation semantics; combine with keywords using AND."
+          },
+          "has_abstract": {
+            "type": "boolean"
+          },
+          "publication_status": {
+            "type": "string",
+            "enum": [
+              "published",
+              "provisional"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "description": "year_from must not exceed year_to. Unknown venues are rejected; a requested scope entirely outside active settings is forbidden."
+      },
+      "InitialSearch": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "\\S",
+            "description": "Plain search text, at most 32 terms. Raw SQL or raw FTS syntax is not accepted."
+          },
+          "query_mode": {
+            "type": "string",
+            "enum": [
+              "all",
+              "any",
+              "phrase"
+            ],
+            "default": "all"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/Filters"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "relevance",
+              "year_desc"
+            ],
+            "default": "relevance"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "SearchPage": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          }
+        },
+        "required": [
+          "cursor"
+        ],
+        "additionalProperties": false
+      },
+      "SearchRequest": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/InitialSearch"
+          },
+          {
+            "$ref": "#/components/schemas/SearchPage"
+          }
+        ]
+      },
+      "PaperSummary": {
+        "type": "object",
+        "properties": {
+          "paper_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+          },
+          "title": {
+            "type": "string"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "year": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "venue": {
+            "type": "string"
+          },
+          "publication_status": {
+            "type": "string",
+            "enum": [
+              "published",
+              "provisional"
+            ]
+          },
+          "doi": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "document_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "pdf_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "has_abstract": {
+            "type": "boolean"
+          },
+          "evidence_level": {
+            "type": "string",
+            "enum": [
+              "abstract",
+              "metadata_only"
+            ]
+          },
+          "full_text_available": {
+            "type": "boolean",
+            "const": false
+          },
+          "content_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "authors_truncated": {
+            "type": "boolean",
+            "description": "Search results return up to 20 author names; get_paper supplies the complete list."
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 320,
+            "description": "Plain-text title/abstract excerpt; not HTML and not a model-generated conclusion."
+          },
+          "bm25": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Raw FTS5 BM25; lower is more relevant. Null when not applicable."
+          }
+        },
+        "required": [
+          "paper_id",
+          "title",
+          "authors",
+          "year",
+          "venue",
+          "publication_status",
+          "doi",
+          "document_url",
+          "pdf_url",
+          "has_abstract",
+          "evidence_level",
+          "full_text_available",
+          "content_updated_at",
+          "authors_truncated",
+          "snippet",
+          "bm25"
+        ],
+        "additionalProperties": false
+      },
+      "Paper": {
+        "type": "object",
+        "properties": {
+          "paper_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+          },
+          "title": {
+            "type": "string"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "year": {
+            "type": "integer",
+            "minimum": 1900,
+            "maximum": 2100
+          },
+          "venue": {
+            "type": "string"
+          },
+          "publication_status": {
+            "type": "string",
+            "enum": [
+              "published",
+              "provisional"
+            ]
+          },
+          "doi": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "document_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "pdf_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "has_abstract": {
+            "type": "boolean"
+          },
+          "evidence_level": {
+            "type": "string",
+            "enum": [
+              "abstract",
+              "metadata_only"
+            ]
+          },
+          "full_text_available": {
+            "type": "boolean",
+            "const": false
+          },
+          "content_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "abstract": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Complete normalized abstract; null when absent. An oversized response is rejected instead of silently shortening the abstract."
+          },
+          "abstract_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "SHA-256 of the exact returned normalized abstract encoded as UTF-8; null when absent."
+          },
+          "metadata_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "abstract_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "abstract_source_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "match_method": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "match_confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "abstract_fetched_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "first_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "external_ids": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "external_id": {
+                  "type": "string"
+                },
+                "source_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uri"
+                }
+              },
+              "required": [
+                "source",
+                "external_id",
+                "source_url"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "author_affiliations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "author_position": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "institution_name": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "match_confidence": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "required": [
+                "author_position",
+                "institution_name",
+                "source",
+                "match_confidence"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "paper_id",
+          "title",
+          "authors",
+          "year",
+          "venue",
+          "publication_status",
+          "doi",
+          "document_url",
+          "pdf_url",
+          "has_abstract",
+          "evidence_level",
+          "full_text_available",
+          "content_updated_at",
+          "abstract",
+          "abstract_sha256",
+          "metadata_source",
+          "abstract_source",
+          "abstract_source_url",
+          "match_method",
+          "match_confidence",
+          "abstract_fetched_at",
+          "first_seen_at",
+          "external_ids",
+          "author_affiliations"
+        ],
+        "additionalProperties": false
+      },
+      "SearchResponse": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "search_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "total_matches": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "available_matches": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when total_matches exceeds the 1,000 retained candidates; refine the query to inspect more."
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaperSummary"
+            },
+            "maxItems": 50
+          }
+        },
+        "required": [
+          "request_id",
+          "search_id",
+          "created_at",
+          "expires_at",
+          "effective_scope",
+          "total_matches",
+          "available_matches",
+          "truncated",
+          "next_cursor",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "PaperResponse": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "paper": {
+            "$ref": "#/components/schemas/Paper"
+          }
+        },
+        "required": [
+          "request_id",
+          "observed_at",
+          "paper"
+        ],
+        "additionalProperties": false
+      },
+      "BatchRequest": {
+        "type": "object",
+        "properties": {
+          "paper_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "paper_ids"
+        ],
+        "additionalProperties": false
+      },
+      "BatchEntry": {
+        "type": "object",
+        "properties": {
+          "paper_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "not_found",
+              "out_of_scope"
+            ]
+          },
+          "paper": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Paper"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "paper_id",
+          "status",
+          "paper"
+        ],
+        "additionalProperties": false,
+        "description": "Entries preserve request order. paper is populated only when status is ok; individual misses do not fail the whole batch."
+      },
+      "BatchResponse": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchEntry"
+            },
+            "minItems": 1,
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "request_id",
+          "observed_at",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "CitationRequest": {
+        "type": "object",
+        "properties": {
+          "paper_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+            },
+            "minItems": 1,
+            "maxItems": 50,
+            "uniqueItems": true
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "bibtex",
+              "csl_json"
+            ]
+          }
+        },
+        "required": [
+          "paper_ids",
+          "format"
+        ],
+        "additionalProperties": false
+      },
+      "CitationResponse": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "bibtex",
+              "csl_json"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "paper_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "description": "Opaque stable paper_id returned by OpenPaper. Do not derive it from a DBLP key."
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "ok",
+                    "not_found",
+                    "out_of_scope"
+                  ]
+                },
+                "citation": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "BibTeX string for bibtex; CSL-JSON object for csl_json; null on a missing/out-of-scope entry. Export only known fields, without inventing DOI or pages."
+                }
+              },
+              "required": [
+                "paper_id",
+                "status",
+                "citation"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 50
+          }
+        },
+        "required": [
+          "request_id",
+          "observed_at",
+          "format",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "LibraryStatus": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "type": "string"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "content_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "metadata",
+                "abstract"
+              ]
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "uniqueItems": true
+          },
+          "full_text_available": {
+            "type": "boolean",
+            "const": false
+          },
+          "papers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "with_abstract": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing_abstract": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "venue_coverage": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "venue": {
+                  "type": "string"
+                },
+                "papers": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "with_abstract": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "venue",
+                "papers",
+                "with_abstract"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "latest_content_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "job_type": {
+                  "type": "string",
+                  "enum": [
+                    "metadata_sync",
+                    "abstract_retry",
+                    "affiliation_sync"
+                  ]
+                },
+                "last_attempt_status": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "running",
+                    "completed",
+                    "partial",
+                    "failed",
+                    null
+                  ]
+                },
+                "last_attempt_started_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_attempt_completed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_successful_completed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "job_type",
+                "last_attempt_status",
+                "last_attempt_started_at",
+                "last_attempt_completed_at",
+                "last_successful_completed_at"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "source_failures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "venue": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string",
+                  "description": "Sanitized source failure summary; no credentials or internal paths."
+                }
+              },
+              "required": [
+                "venue",
+                "source",
+                "status",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "page_size": {
+                "type": "integer",
+                "minimum": 0,
+                "const": 50
+              },
+              "batch_size": {
+                "type": "integer",
+                "minimum": 0,
+                "const": 20
+              },
+              "citation_size": {
+                "type": "integer",
+                "minimum": 0,
+                "const": 50
+              },
+              "max_candidates": {
+                "type": "integer",
+                "minimum": 0,
+                "const": 1000
+              },
+              "search_session_ttl_seconds": {
+                "type": "integer",
+                "minimum": 0,
+                "const": 900
+              },
+              "max_response_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "const": 1048576
+              }
+            },
+            "required": [
+              "page_size",
+              "batch_size",
+              "citation_size",
+              "max_candidates",
+              "search_session_ttl_seconds",
+              "max_response_bytes"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "api_version",
+          "observed_at",
+          "scope",
+          "content_types",
+          "full_text_available",
+          "papers",
+          "with_abstract",
+          "missing_abstract",
+          "venue_coverage",
+          "latest_content_updated_at",
+          "jobs",
+          "source_failures",
+          "limits"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "externalDocs": {
+    "url": "https://modelcontextprotocol.io/specification/latest/server/tools",
+    "description": "MCP tool adapters must use the same input/output contracts."
+  }
+}

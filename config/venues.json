@@ -29,7 +29,8 @@
       "tier": "core",
       "dblp_slug": "icml",
       "main_toc_patterns": [
-        "https://dblp.org/db/conf/icml/icml{year}"
+        "https://dblp.org/db/conf/icml/icml{year}",
+        "https://dblp.org/db/conf/icml/icml{year}p"
       ],
       "prepublication_sources": [
         {

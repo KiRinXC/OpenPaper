@@ -1,12 +1,16 @@
 .git
 .gitignore
 .pytest_cache
+.venv
+.worktrees
 __pycache__
 *.py[cod]
 .env
 .env.*
 data
 secrets
+deploy/gateway-password.txt
+deploy/htpasswd
 tests
 frontend/dist
 frontend/node_modules

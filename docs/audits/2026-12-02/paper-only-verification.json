@@ -1,0 +1,226 @@
+{
+  "policy": "Selected main-conference research and formal Position papers only",
+  "date": "2026-12-02",
+  "status": "deployed and verified",
+  "before": 93561,
+  "after": 90878,
+  "removed": 2683,
+  "reasons": {
+    "student_abstract": 800,
+    "new_faculty": 30,
+    "journal_presentation": 245,
+    "conference_not_selected": 122,
+    "demo": 73,
+    "doctoral_abstract": 41,
+    "undergraduate_abstract": 22,
+    "associated_proceedings": 1220,
+    "emerging_trend": 10,
+    "senior_presentation": 19,
+    "keynote": 5,
+    "workshop_overview": 69,
+    "tutorial": 1,
+    "front_matter": 4,
+    "invited_talk": 15,
+    "unclassified": 6,
+    "award_discussion": 1
+  },
+  "favorites": 18,
+  "tests": {
+    "local": 200,
+    "linux": 200,
+    "frontend_build": "passed",
+    "historical_position_admission_checks": 188
+  },
+  "replay": {
+    "before": 90878,
+    "dblp": [
+      {
+        "year": 2020,
+        "observed": 6473,
+        "admitted": 6201,
+        "inserted": 0,
+        "rejected": 272
+      },
+      {
+        "year": 2021,
+        "observed": 7664,
+        "admitted": 7406,
+        "inserted": 0,
+        "rejected": 258
+      },
+      {
+        "year": 2022,
+        "observed": 8000,
+        "admitted": 7758,
+        "inserted": 0,
+        "rejected": 242
+      },
+      {
+        "year": 2023,
+        "observed": 10712,
+        "admitted": 10262,
+        "inserted": 0,
+        "rejected": 450
+      },
+      {
+        "year": 2024,
+        "observed": 14243,
+        "admitted": 13781,
+        "inserted": 0,
+        "rejected": 462
+      },
+      {
+        "year": 2025,
+        "observed": 18333,
+        "admitted": 18093,
+        "inserted": 0,
+        "rejected": 240
+      },
+      {
+        "year": 2026,
+        "observed": 11671,
+        "admitted": 11095,
+        "inserted": 0,
+        "rejected": 576
+      }
+    ],
+    "official": [
+      {
+        "venue": "NeurIPS",
+        "fetched": 9126,
+        "inserted": 0,
+        "updated": 9003,
+        "matched_published": 0,
+        "rejected": 123,
+        "errors": []
+      },
+      {
+        "venue": "ICML",
+        "fetched": 6628,
+        "inserted": 0,
+        "updated": 6554,
+        "matched_published": 0,
+        "rejected": 74,
+        "errors": []
+      },
+      {
+        "venue": "ICLR",
+        "fetched": 5351,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 5351,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "AAAI",
+        "fetched": 4920,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 4417,
+        "rejected": 503,
+        "errors": []
+      },
+      {
+        "venue": "S&P",
+        "fetched": 254,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 254,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "CCS",
+        "fetched": 486,
+        "inserted": 0,
+        "updated": 486,
+        "matched_published": 0,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "USENIX Security",
+        "fetched": 378,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 362,
+        "rejected": 16,
+        "errors": []
+      },
+      {
+        "venue": "NDSS",
+        "fetched": 265,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 265,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "ISCA",
+        "fetched": 172,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 172,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "MICRO",
+        "fetched": 223,
+        "inserted": 0,
+        "updated": 223,
+        "matched_published": 0,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "HPCA",
+        "fetched": 119,
+        "inserted": 0,
+        "updated": 0,
+        "matched_published": 119,
+        "rejected": 0,
+        "errors": []
+      },
+      {
+        "venue": "ASPLOS",
+        "fetched": 168,
+        "inserted": 0,
+        "updated": 9,
+        "matched_published": 159,
+        "rejected": 0,
+        "errors": []
+      }
+    ],
+    "after": 90878,
+    "added_ids": [],
+    "missing_ids": [],
+    "changed_ids": [],
+    "non_paper_rows": 0,
+    "favorites": 18,
+    "merge_history": 62,
+    "search_total": 90878,
+    "asplos_2026_catalog": 161,
+    "asplos_2026_presentations": 168
+  },
+  "runtime_image": "sha256:612db98b1ab3feeb213ebeaf6e5bcf19bbd9ca6630c198504bc8bee1d4f8d670",
+  "backup_directory": "/home/ubuntu/OpenPaper-maintenance/20261201-paper-only",
+  "verified_at_utc": "2026-12-02T07:15:17+00:00",
+  "production": {
+    "before": 93561,
+    "after": 90878,
+    "removed": 2683,
+    "favorites": 18,
+    "validation": "SQLite, foreign keys, FTS, favorites and article-only invariant passed",
+    "http_aliases_checked": 62,
+    "gateway_health_http": 200,
+    "with_abstract": 90697,
+    "frontend_asset": "/assets/index-Um-gMR8r.js",
+    "type_selector_removed": true,
+    "year_basis_selector_removed": true,
+    "non_paper_rows": 0,
+    "seed_refreshed": true
+  }
+}

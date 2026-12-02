@@ -83,7 +83,7 @@ def run_dataset_pipeline(
         _progress(progress, "metadata", "fetching DBLP records")
         records = fetch_year([venue], year, endpoint=endpoint)
         fetched_records = len(records)
-        upsert_sqlite(database_path, records)
+        metadata_report = upsert_sqlite(database_path, records)
         authors_by_paper = fetch_year_authors(
             [venue],
             year,
@@ -107,7 +107,7 @@ def run_dataset_pipeline(
             progress,
             "metadata",
             (
-                f"stored {fetched_records} DBLP records and "
+                f"admitted {len(metadata_report.get('accepted_keys', records))} DBLP papers and "
                 f"{fetched_author_signatures} author signatures"
             ),
         )

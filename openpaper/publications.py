@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from difflib import SequenceMatcher
 from collections import Counter
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -20,6 +21,12 @@ from openpaper.abstracts import normalize_doi, normalize_title
 from openpaper.activity import affiliation_signature, mark_affiliation_change
 from openpaper.text import normalize_abstract_text
 from openpaper.venues import PrepublicationSource, Venue, load_venue_config
+from openpaper.catalog import (
+    add_alias, annotation_values, classified_record, ensure_catalog_schema,
+    infer_type, register_presentation, register_strong_url, resolve_paper_id,
+    set_classification, strong_url_identity, title_identity, person_identity,
+)
+from openpaper.admission import excluded_identity, rejection_reason, remember_exclusion, remove_paper
 
 
 USER_AGENT = "OpenPaper/0.2 (official prepublication metadata collection)"
@@ -53,6 +60,14 @@ class PublicationSourceError(RuntimeError):
     """Raised when source-neutral publication ingestion cannot proceed."""
 
 
+class PublicationSourceBlockedError(PublicationSourceError):
+    """Raised when a source returns an anti-bot or browser challenge."""
+
+
+class PublicationSourceTransportError(PublicationSourceError):
+    """Raised when a source connection fails before a response is read."""
+
+
 def stable_paper_id(source: str, external_id: str) -> str:
     identity = f"{source.strip().casefold()}:{external_id.strip()}"
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
@@ -83,8 +98,7 @@ def ensure_publication_schema(connection: sqlite3.Connection) -> None:
                 f"ALTER TABLE papers ADD COLUMN {name} {declaration}"
             )
 
-    connection.executescript(
-        """
+    schema_sql = """
         CREATE UNIQUE INDEX IF NOT EXISTS idx_papers_paper_id
             ON papers (paper_id)
             WHERE paper_id IS NOT NULL;
@@ -122,7 +136,9 @@ def ensure_publication_schema(connection: sqlite3.Connection) -> None:
             UNIQUE (source, external_id, status)
         );
         """
-    )
+    for statement in schema_sql.split(";"):
+        if statement.strip():
+            connection.execute(statement)
 
     now = _now()
     missing_ids = connection.execute(
@@ -165,6 +181,7 @@ def ensure_publication_schema(connection: sqlite3.Connection) -> None:
         """,
         (now, now),
     )
+    ensure_catalog_schema(connection)
     connection.execute(
         """
         INSERT OR IGNORE INTO paper_external_ids (
@@ -190,11 +207,31 @@ def prepare_dblp_records(
     inserted: list[str] = []
     updated: list[str] = []
     reconciled: list[dict[str, str]] = []
+    rejected: list[str] = []
     now = _now()
 
     for original in records:
         record = dict(original)
         dblp_key = str(record["dblp_key"])
+        canonical_id = resolve_paper_id(connection, dblp_key)
+        candidate_record = classified_record(connection, {
+            **record, "paper_id": canonical_id or stable_paper_id("dblp", dblp_key),
+            "dblp_record_key": dblp_key,
+        })
+        reason = excluded_identity(connection, "dblp", dblp_key, candidate_record) or rejection_reason(candidate_record, expected_venue=str(original["venue"]))
+        if reason:
+            remember_exclusion(connection, "dblp", dblp_key, reason, record.get("dblp_url"))
+            if canonical_id:
+                stored_key = connection.execute("SELECT dblp_key FROM papers WHERE paper_id=?", (canonical_id,)).fetchone()[0]
+                if stored_key == dblp_key:
+                    remove_paper(connection, canonical_id, reason)
+            rejected.append(dblp_key)
+            continue
+        if canonical_id:
+            canonical = connection.execute("SELECT dblp_key FROM papers WHERE paper_id=?", (canonical_id,)).fetchone()
+            if canonical[0] != dblp_key:
+                # Replaying an obsolete DBLP key must not restore the donor row.
+                continue
         existing = connection.execute(
             """
             SELECT dblp_key, paper_id
@@ -230,10 +267,21 @@ def prepare_dblp_records(
                 title=str(record["title"]),
                 doi=record.get("doi"),
                 provisional_only=True,
+                url=record.get("document_url"),
             )
+            if not candidates:
+                suspected = _possible_title_variants(connection, venue=record["venue"], year=int(record["year"]), title=record["title"])
+                if suspected:
+                    _record_merge_review(connection, source="dblp", external_id=dblp_key, venue=record["venue"], year=int(record["year"]), title=record["title"], candidate_keys=suspected, reason="possible title revision; requires identity review")
+                    continue
             if len(candidates) == 1:
                 storage_key = str(candidates[0]["dblp_key"])
                 paper_id = str(candidates[0]["paper_id"])
+                if candidates[0]["dblp_record_key"]:
+                    add_alias(connection, dblp_key, paper_id, "same publication identity")
+                    _upsert_external_identity(connection, paper_id=paper_id, source="dblp", external_id=dblp_key, source_url=record.get("dblp_url"), now=now)
+                    register_presentation(connection, paper_id=paper_id, venue=record["venue"], event_year=int(record["year"]), record_type=infer_type(record["title"]), source="dblp", external_id=dblp_key, source_url=record.get("dblp_url"), title=record["title"])
+                    continue
                 _rekey_paper(connection, storage_key, dblp_key)
                 reconciled.append(
                     {
@@ -256,8 +304,7 @@ def prepare_dblp_records(
                     ],
                     reason="multiple provisional identity candidates",
                 )
-                paper_id = stable_paper_id("dblp", dblp_key)
-                inserted.append(dblp_key)
+                continue
             else:
                 paper_id = stable_paper_id("dblp", dblp_key)
                 inserted.append(dblp_key)
@@ -271,12 +318,14 @@ def prepare_dblp_records(
                 "last_seen_at": now,
             }
         )
-        prepared.append(record)
+        prepared.append(classified_record(connection, record))
 
     return prepared, {
         "inserted_keys": inserted,
         "updated_keys": updated,
         "reconciled": reconciled,
+        "rejected_keys": rejected,
+        "accepted_keys": [record["dblp_key"] for record in prepared],
     }
 
 
@@ -307,6 +356,9 @@ def finalize_dblp_records(
             for record in records
         ],
     )
+    for record in records:
+        register_strong_url(connection, record["paper_id"], record.get("document_url"))
+        register_presentation(connection, paper_id=record["paper_id"], venue=record["venue"], event_year=int(record.get("event_year") or record["year"]), record_type=record["record_type"], source="dblp", external_id=record["dblp_key"], source_url=record.get("dblp_url"), title=record["title"])
 
 
 def sync_prepublication_sources(
@@ -361,8 +413,21 @@ def sync_prepublication_sources(
                                 "error": str(exc),
                             }
                         ],
+                        "warnings": [],
                     }
                 )
+    blocked = [
+        error
+        for report in reports
+        for error in report["errors"]
+        if error.get("kind") == "blocked"
+    ]
+    not_available = [
+        error
+        for report in reports
+        for error in report["errors"]
+        if error.get("kind") == "not_available"
+    ]
     return {
         "year": year,
         "runs": reports,
@@ -373,11 +438,15 @@ def sync_prepublication_sources(
             report["matched_published"] for report in reports
         ),
         "skipped": sum(report["skipped"] for report in reports),
+        "rejected": sum(report.get("rejected", 0) for report in reports),
         "errors": [
             error
             for report in reports
             for error in report["errors"]
+            if error.get("kind") != "not_available"
         ],
+        "warnings": blocked,
+        "not_available": not_available,
     }
 
 
@@ -424,6 +493,7 @@ def ingest_prepublication_records(
             "matched_published": counts["matched_published"],
             "review": counts["review"],
             "skipped": counts["skipped"],
+            "rejected": counts["rejected"],
             "keys": storage_keys,
             "inserted_keys": inserted_keys,
         }
@@ -442,7 +512,7 @@ def fetch_usenix_accepted_records(
         try:
             text = _request_text(url)
         except PublicationSourceError as exc:
-            errors.append({"url": url, "error": str(exc)})
+            errors.append(_source_error(url, exc))
             continue
         parsed = parse_usenix_accepted_papers(
             text,
@@ -465,7 +535,7 @@ def fetch_proceedings_index_records(
         try:
             text = _request_text(url)
         except PublicationSourceError as exc:
-            errors.append({"url": url, "error": str(exc)})
+            errors.append(_source_error(url, exc))
             continue
         parsed = parse_proceedings_index(
             text,
@@ -523,7 +593,7 @@ def fetch_pmlr_icml_prepublication_records(
         try:
             text = _request_text(url)
         except PublicationSourceError as exc:
-            errors.append({"url": url, "error": str(exc)})
+            errors.append(_source_error(url, exc))
             continue
         volumes.update(
             int(match.group("volume"))
@@ -564,7 +634,7 @@ def fetch_aaai_ojs_records(
         try:
             text = _request_text(url)
         except PublicationSourceError as exc:
-            errors.append({"url": url, "error": str(exc)})
+            errors.append(_source_error(url, exc))
             continue
         issue_urls.update(
             parse_aaai_issue_links(
@@ -587,7 +657,7 @@ def fetch_aaai_ojs_records(
         try:
             text = _request_text(issue_url)
         except PublicationSourceError as exc:
-            errors.append({"url": issue_url, "error": str(exc)})
+            errors.append(_source_error(issue_url, exc))
             continue
         for record in parse_ojs_issue(
             text,
@@ -639,13 +709,49 @@ def fetch_simple_page_records(
     for url in source.render_urls(year):
         try:
             text = _request_text(url)
+            if _is_anti_bot_challenge(text):
+                raise PublicationSourceBlockedError(
+                    "source returned an anti-bot challenge"
+                )
+        except PublicationSourceBlockedError as exc:
+            fallback = _request_text_via_reader(url)
+            if fallback is None:
+                errors.append(
+                    {"url": url, "error": str(exc), "kind": "blocked"}
+                )
+                continue
+            text = fallback
+        except PublicationSourceTransportError as exc:
+            fallback = _request_text_via_reader(url)
+            if fallback is None:
+                errors.append(_source_error(url, exc))
+                continue
+            text = fallback
         except PublicationSourceError as exc:
-            errors.append({"url": url, "error": str(exc)})
+            errors.append(_source_error(url, exc))
+            continue
+        year_error = _source_year_error(
+            source,
+            text,
+            expected_year=year,
+        )
+        if year_error is not None:
+            errors.append(
+                {
+                    "url": url,
+                    "error": year_error,
+                    "kind": (
+                        "not_available"
+                        if source.source_id == "micro_program"
+                        else "wrong_year"
+                    ),
+                }
+            )
             continue
         try:
             parsed = parser(text, base_url=url, year=year)
         except PublicationSourceError as exc:
-            errors.append({"url": url, "error": str(exc)})
+            errors.append(_source_error(url, exc))
             continue
         if not parsed:
             errors.append(
@@ -776,11 +882,11 @@ def fetch_icml_schedule_records(
     try:
         schedule_text = _request_text(urls[0])
     except PublicationSourceError as exc:
-        return [], [{"url": urls[0], "error": str(exc)}]
+        return [], [_source_error(urls[0], exc)]
     try:
         abstracts_text = _request_text(urls[1])
     except PublicationSourceError as exc:
-        errors.append({"url": urls[1], "error": str(exc)})
+        errors.append(_source_error(urls[1], exc))
         abstracts_text = "{}"
     try:
         records = parse_icml_schedule(
@@ -790,12 +896,13 @@ def fetch_icml_schedule_records(
             year=year,
         )
     except PublicationSourceError as exc:
-        return [], [{"url": urls[0], "error": str(exc)}]
+        return [], [_source_error(urls[0], exc)]
     if not records and not errors:
         errors.append(
             {"url": urls[0], "error": "ICML schedule returned no papers"}
         )
-    return records, errors
+    records, type_errors = enrich_miniconf_records(records, conference="icml", year=year)
+    return records, errors + type_errors
 
 
 def parse_icml_schedule(
@@ -849,11 +956,12 @@ def fetch_neurips_schedule_records(
     try:
         schedule_text = _request_text(url)
     except PublicationSourceError as exc:
-        return [], [{"url": url, "error": str(exc)}], "error"
+        return [], [_source_error(url, exc)], "error"
 
     records = parse_neurips_schedule(schedule_text, year=year)
     if records:
-        return records, [], "available"
+        records, errors = enrich_miniconf_records(records, conference="neurips", year=year)
+        return records, errors, "available"
 
     if re.search(
         r"\bid\s*=\s*[\"']maincard_",
@@ -917,6 +1025,34 @@ def parse_neurips_schedule(
         }
         for card in parser.cards
     ]
+
+
+def miniconf_classification(event: dict[str, Any]) -> dict[str, Any]:
+    """Classify using the official submission group, never the Poster label."""
+    group = str(event.get("sourceurl") or "").casefold()
+    result: dict[str, Any] = {"record_type": "unclassified", "track": event.get("sourceurl")}
+    if "position_paper" in group:
+        result["record_type"] = "position"
+    elif "tmlr" in group or "jmlr" in group or "ann-stats" in group or "posters_aos" in group:
+        result.update(record_type="journal_presentation", publication_venue="TMLR" if "tmlr" in group else "JMLR" if "jmlr" in group else "Annals of Statistics")
+    elif re.search(r"/(?:conference|evaluations_and_datasets_track|datasets_and_benchmarks_track)(?:$|[&#])", group):
+        result["record_type"] = "research"
+    return result
+
+
+def enrich_miniconf_records(records: list[dict[str, Any]], *, conference: str, year: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    url = f"https://{conference}.cc/static/virtual/data/{conference}-{year}-orals-posters.json"
+    try:
+        payload = json.loads(_request_text(url))
+        events = {str(e["id"]): e for e in payload["results"] if isinstance(e, dict) and "id" in e}
+    except (PublicationSourceError, ValueError, KeyError, TypeError) as exc:
+        return [{**r, "record_type":"unclassified"} for r in records], [{"url":url,"error":f"track metadata unavailable: {exc}"}]
+    enriched = []
+    for record in records:
+        event = events.get(str(record["source_id"]), {})
+        # Speaker-profile institutions are not verified paper affiliations.
+        enriched.append({**record, **miniconf_classification(event), "classification_url":url, "paper_url":event.get("paper_url")})
+    return enriched, []
 
 
 def parse_ndss_accepted_papers(
@@ -1088,6 +1224,31 @@ def _ingest_one_prepublication(
             f"external identity resolves to multiple papers: "
             f"{source}:{source_id}"
         )
+    kind = record.get("record_type") or infer_type(title, record.get("track"))
+    admission_record = {**record, "title": title, "record_type": kind,
+                        "venue": record.get("venue") or venue.acronym}
+    reason = excluded_identity(connection, source, source_id, admission_record) or rejection_reason(admission_record, expected_venue=venue.acronym)
+    if reason:
+        # An incomplete schedule update cannot demote a previously verified paper.
+        if reason != "unclassified" or not external_match:
+            remember_exclusion(connection, source, source_id, reason, source_url)
+            # Known primary-source corrections also remove wrongly admitted DBLP
+            # rows. A journal appearance cannot delete a different published work.
+            matches = external_match
+            if not matches and doi:
+                matches = connection.execute("SELECT * FROM papers WHERE LOWER(doi)=?", (doi,)).fetchall()
+            identity = strong_url_identity(record.get("paper_url") or source_url)
+            if not matches and identity:
+                matches = connection.execute("SELECT p.* FROM papers p JOIN paper_external_ids e ON e.paper_id=p.paper_id WHERE e.source='canonical_url' AND e.external_id=?", (identity,)).fetchall()
+            if not matches and identity and identity.startswith("aaai:"):
+                article_id = identity.removeprefix("aaai:")
+                matches = connection.execute("SELECT * FROM papers WHERE LOWER(doi) GLOB ?", ("10.1609/aaai.*." + article_id,)).fetchall()
+            for item in matches:
+                same_context = item["venue"] == venue.acronym and item["year"] == record_year
+                different_publication = kind == "journal_presentation" and item["dblp_record_key"] and str(item["dblp_record_key"]).startswith("journals/")
+                if reason != "unclassified" and same_context and not different_publication:
+                    remove_paper(connection, str(item["paper_id"]), reason)
+            return {"status": "rejected"}
     candidates = (
         external_match
         if external_match
@@ -1098,6 +1259,7 @@ def _ingest_one_prepublication(
             title=title,
             doi=doi,
             provisional_only=False,
+            url=record.get("paper_url") or source_url,
         )
     )
     if len(candidates) > 1:
@@ -1115,6 +1277,11 @@ def _ingest_one_prepublication(
             reason="multiple canonical identity candidates",
         )
         return {"status": "review"}
+    if not candidates:
+        suspected = _possible_title_variants(connection, venue=venue.acronym, year=record_year, title=title, authors=record.get("authors"))
+        if suspected:
+            _record_merge_review(connection, source=source, external_id=source_id, venue=venue.acronym, year=record_year, title=title, candidate_keys=suspected, reason="possible title revision; requires identity review")
+            return {"status":"review"}
 
     abstract = normalize_abstract_text(record.get("abstract"))
     authors = _clean_authors(record.get("authors"))
@@ -1245,6 +1412,21 @@ def _ingest_one_prepublication(
         source_url=source_url,
         now=now,
     )
+    values = {"record_type": kind}
+    for field in ("venue", "venue_name", "publication_venue"):
+        if record.get(field):
+            values[field] = record[field]
+    if kind == "position":
+        values.update(is_in_scope=1, scope_reason=kind)
+    if kind == "journal_presentation":
+        values["bibliographic_year"] = None
+    # A journal presentation is an event, not a replacement for a known
+    # research publication. Its event type is recorded independently below.
+    preserve_publication = candidates and (kind == "unclassified" or (published and kind == "journal_presentation" and candidate["record_type"] == "research"))
+    if not preserve_publication:
+        set_classification(connection, paper_id, values, source_url=record.get("classification_url") or source_url, priority=5 if kind == "unclassified" else 80 if record.get("record_type") else 10, evidence={"track":record.get("track")})
+    register_presentation(connection, paper_id=paper_id, venue=record.get("venue") or venue.acronym, event_year=record_year, record_type=kind, source=source, external_id=source_id, source_url=source_url, title=title)
+    register_strong_url(connection, paper_id, record.get("paper_url") or source_url)
     if authors:
         _save_official_authors(
             connection,
@@ -1265,6 +1447,7 @@ def _identity_candidates(
     title: str,
     doi: Any,
     provisional_only: bool,
+    url: str | None = None,
 ) -> list[sqlite3.Row]:
     normalized_doi = normalize_doi(doi)
     if normalized_doi:
@@ -1278,6 +1461,11 @@ def _identity_candidates(
         ).fetchall()
         if doi_rows:
             return doi_rows
+    identity = strong_url_identity(url)
+    if identity:
+        matches = connection.execute("SELECT p.* FROM papers p JOIN paper_external_ids e ON e.paper_id=p.paper_id WHERE e.source='canonical_url' AND e.external_id=?", (identity,)).fetchall()
+        if matches:
+            return matches
 
     rows = connection.execute(
         """
@@ -1288,12 +1476,34 @@ def _identity_candidates(
         """,
         (venue, year, int(provisional_only)),
     ).fetchall()
-    normalized = normalize_title(title)
+    normalized = title_identity(title)
     return [
         row
         for row in rows
-        if normalize_title(str(row["title"])) == normalized
+        if title_identity(str(row["title"])) == normalized
     ]
+
+
+def _possible_title_variants(connection: sqlite3.Connection, *, venue: str, year: int, title: str, authors: Any = None) -> list[str]:
+    """Hold uncertain revisions for review. Similarity never authorizes a merge."""
+    normalized = title_identity(title)
+    names = {person_identity(a["name"]) for a in _clean_authors(authors)}
+    candidates = []
+    author_column = "authors_json" if names else "NULL AS authors_json"
+    for row in connection.execute(f"SELECT dblp_key,title,{author_column} FROM papers WHERE venue=? AND year=?",(venue,year)):
+        other = title_identity(row["title"])
+        # A cheap length/character bound avoids quadratic comparisons for most titles.
+        ratio = SequenceMatcher(None, normalized, other)
+        if ratio.quick_ratio() < (0.5 if names else 0.94):continue
+        score = ratio.ratio()
+        if len(normalized)>=32 and score>=0.94:
+            candidates.append(str(row["dblp_key"]))
+        elif names and score>=0.5:
+            stored = {person_identity(a["name"]) for a in json.loads(row["authors_json"] or "[]")}
+            overlap = names & stored
+            if len(overlap)>=2 and len(overlap)>=0.6*min(len(names),len(stored)):
+                candidates.append(str(row["dblp_key"]))
+    return candidates
 
 
 def _rekey_paper(
@@ -1303,6 +1513,9 @@ def _rekey_paper(
 ) -> None:
     if old_key == new_key:
         return
+    paper_id = connection.execute("SELECT paper_id FROM papers WHERE dblp_key=?", (old_key,)).fetchone()[0]
+    add_alias(connection, old_key, paper_id, "DBLP reconciliation")
+    connection.execute("PRAGMA defer_foreign_keys=ON")
     collision = connection.execute(
         "SELECT 1 FROM papers WHERE dblp_key = ?",
         (new_key,),
@@ -1375,7 +1588,11 @@ def _save_official_authors(
         "SELECT COUNT(*) FROM paper_authors WHERE dblp_key = ?",
         (dblp_key,),
     ).fetchone()[0]
-    if existing_count and not replace:
+    existing_names = [person_identity(row[0]) for row in connection.execute("SELECT name FROM paper_authors WHERE dblp_key=? ORDER BY position", (dblp_key,))] if existing_count else []
+    incoming_names = [person_identity(str(author["name"])) for author in authors]
+    if existing_count and (not replace or existing_names == incoming_names):
+        # Re-observing the same author list must not erase enriched affiliations
+        # merely because a schedule page has no affiliation fields.
         _save_affiliations_for_existing_authors(
             connection,
             dblp_key=dblp_key,
@@ -1724,9 +1941,18 @@ def _request_text(url: str, *, attempts: int = 3) -> str:
                 charset = (
                     response.headers.get_content_charset() or "utf-8"
                 )
-                return body.decode(charset, errors="replace")
+                text = body.decode(charset, errors="replace")
+                if _is_anti_bot_challenge(text):
+                    raise PublicationSourceBlockedError(
+                        "source returned an anti-bot challenge"
+                    )
+                return text
         except urllib.error.HTTPError as exc:
             last_error = exc
+            if exc.code == 403:
+                raise PublicationSourceBlockedError(
+                    "source returned HTTP 403 (access blocked, likely anti-bot challenge)"
+                ) from exc
             if exc.code not in RETRYABLE_HTTP_STATUS:
                 break
         except (urllib.error.URLError, TimeoutError) as exc:
@@ -1737,9 +1963,74 @@ def _request_text(url: str, *, attempts: int = 3) -> str:
         raise PublicationSourceError(
             f"request failed with HTTP {last_error.code}: {url}"
         ) from last_error
+    if isinstance(last_error, (urllib.error.URLError, TimeoutError)):
+        raise PublicationSourceTransportError(
+            f"request failed: {url}: {last_error}"
+        ) from last_error
     raise PublicationSourceError(
         f"request failed: {url}: {last_error}"
     ) from last_error
+
+
+def _is_anti_bot_challenge(text: str) -> bool:
+    normalized = " ".join(text.split()).casefold()
+    return (
+        "one moment, please" in normalized
+        and "window.location.reload" in normalized
+    ) or "please wait while your request is being verified" in normalized
+
+
+def _source_error(url: str, error: PublicationSourceError) -> dict[str, str]:
+    result = {"url": url, "error": str(error)}
+    if isinstance(error, PublicationSourceBlockedError):
+        result["kind"] = "blocked"
+    return result
+
+
+def _request_text_via_reader(url: str) -> str | None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return None
+    reader_url = "https://r.jina.ai/http://" + parsed.netloc + parsed.path
+    if parsed.query:
+        reader_url += "?" + parsed.query
+    request = urllib.request.Request(
+        reader_url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": "text/html, */*",
+            "X-Return-Format": "html",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+
+
+def _source_year_error(
+    source: PrepublicationSource,
+    text: str,
+    *,
+    expected_year: int,
+) -> str | None:
+    if source.source_id != "micro_program":
+        return None
+    title = re.search(
+        r"<title[^>]*>\s*MICRO\s+(?P<year>20\d{2})",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if title is None:
+        return None
+    declared_year = int(title.group("year"))
+    if declared_year == expected_year:
+        return None
+    return (
+        f"MICRO page declares year {declared_year}, "
+        f"expected {expected_year}"
+    )
 
 
 class _VoidSafeHtmlParser(HTMLParser):
@@ -2096,7 +2387,7 @@ class _AaaiIssueLinkParser(_VoidSafeHtmlParser):
             return
         value = " ".join(" ".join(self._buffer).split())
         expected = re.compile(
-            rf"^AAAI-{self.year % 100:02d}\s+Technical\s+Tracks\s+\d+$",
+            rf".*\b(?:AAAI|IAAI|EAAI)-{self.year % 100:02d}\b.*",
             flags=re.IGNORECASE,
         )
         if expected.fullmatch(value):
@@ -2129,6 +2420,8 @@ class _OjsIssueParser(_VoidSafeHtmlParser):
         self._capture_depth = 0
         self._buffer: list[str] = []
         self._href: str | None = None
+        self._section_buffer: list[str] | None = None
+        self._section: str | None = None
 
     def handle_starttag(
         self,
@@ -2139,6 +2432,8 @@ class _OjsIssueParser(_VoidSafeHtmlParser):
         attributes = dict(attrs)
         classes = set(str(attributes.get("class") or "").split())
         if self._record is None:
+            if tag == "h2":
+                self._section_buffer = []
             if tag == "div" and "obj_article_summary" in classes:
                 self._record = {}
                 self._record_depth = 1
@@ -2168,6 +2463,9 @@ class _OjsIssueParser(_VoidSafeHtmlParser):
 
     def handle_endtag(self, tag: str) -> None:
         if self._record is None:
+            if tag.casefold() == "h2" and self._section_buffer is not None:
+                self._section = " ".join(" ".join(self._section_buffer).split())
+                self._section_buffer = None
             return
         if self._capture is not None:
             self._capture_depth -= 1
@@ -2192,6 +2490,8 @@ class _OjsIssueParser(_VoidSafeHtmlParser):
             self._finish_record()
 
     def handle_data(self, data: str) -> None:
+        if self._section_buffer is not None:
+            self._section_buffer.append(data)
         if self._capture is not None:
             self._buffer.append(data)
 
@@ -2210,7 +2510,10 @@ class _OjsIssueParser(_VoidSafeHtmlParser):
                     "year": self.year,
                     "url": url,
                     "pdf_url": self._record.get("pdf_url"),
-                    "track": self.track,
+                    "track": self._section or self.track,
+                    "record_type": infer_type(title, self._section or self.track),
+                    "venue": "IAAI" if (self._section or "").startswith("IAAI") else "EAAI" if (self._section or "").startswith("EAAI") else "AAAI",
+                    "venue_name": "Innovative Applications of Artificial Intelligence" if (self._section or "").startswith("IAAI") else "Educational Advances in Artificial Intelligence" if (self._section or "").startswith("EAAI") else "AAAI Conference on Artificial Intelligence",
                 }
             )
         self._record = None
@@ -2520,6 +2823,8 @@ class _ResearchrMainTrackParser(_VoidSafeHtmlParser):
         facet = str(attributes.get("data-facet-track") or "").strip()
         if facet:
             self._record["tracks"].append(facet)
+        if self._performers_depth and tag not in _VOID_ELEMENTS:
+            self._performers_depth += 1
         if self._capture is not None:
             if tag not in _VOID_ELEMENTS:
                 self._capture_depth += 1
@@ -2528,8 +2833,6 @@ class _ResearchrMainTrackParser(_VoidSafeHtmlParser):
             self._performers_depth = 1
             return
         if self._performers_depth:
-            if tag not in _VOID_ELEMENTS:
-                self._performers_depth += 1
             if tag == "a" and "navigate" in classes:
                 self._capture = "author"
             elif tag == "span" and "prog-aff" in classes:
@@ -2651,6 +2954,8 @@ class _UsenixAcceptedPapersParser(HTMLParser):
 
         if tag == "article":
             self._article_depth += 1
+        if "field-name-field-presented-by" in classes:
+            self._record["record_type"] = "invited_talk"
         if self._capture is not None:
             if tag not in _VOID_ELEMENTS:
                 self._capture_depth += 1
@@ -2739,6 +3044,7 @@ class _UsenixAcceptedPapersParser(HTMLParser):
                     "year": self.year,
                     "url": url,
                     "track": _usenix_cycle(self.base_url),
+                    "record_type": "award_discussion" if url.rstrip("/").endswith("/tot-discussion") else self._record.get("record_type", "research"),
                 }
             )
         self._record = None

@@ -34,6 +34,9 @@ VISIBLE_PAPER_COLUMNS = (
     "authors_json",
     "author_names",
     "publication_status",
+    "record_type",
+    "bibliographic_year",
+    "publication_venue",
 )
 
 
@@ -151,7 +154,8 @@ def mark_affiliation_change(
         dblp_key,
     ):
         return False
-    ensure_activity_schema(connection)
+    # Batch writers initialize the schema before entering their transaction.
+    # Reinitializing here scans all papers and executescript commits mid-batch.
     connection.execute(
         """
         UPDATE papers

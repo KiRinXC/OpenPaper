@@ -54,6 +54,11 @@ export interface Paper {
   area: string;
   publication_type: "conference" | "journal";
   year: number;
+  record_type: string;
+  record_type_label: string;
+  publication_year: number | null;
+  publication_venue: string | null;
+  presentations: { venue: string; year: number; record_type: string }[];
   doi: string | null;
   dblp_url: string | null;
   document_url: string | null;
@@ -66,6 +71,8 @@ export interface Paper {
   content_updated_at: string | null;
   updated_today: boolean;
   is_favorite: boolean;
+  favorite_folder_id: string | null;
+  favorite_folder_name: string | null;
 }
 
 export interface VenueFacet {
@@ -105,6 +112,15 @@ export interface FavoritesResponse {
   total: number;
   total_pages: number;
   items: Paper[];
+}
+
+export interface FavoriteFolder {
+  folder_id: string;
+  name: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+  paper_count: number;
 }
 
 export interface SourceSetting {

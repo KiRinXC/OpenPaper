@@ -316,13 +316,15 @@ class DblpTests(unittest.TestCase):
         record = parse_sparql_results(payload, self.venues)[0]
         with tempfile.TemporaryDirectory() as temporary_directory:
             database = Path(temporary_directory) / "papers.sqlite3"
-            _upsert_sqlite(database, [record])
+            # Seed an old bad row bypassing the new admission gate, so this test
+            # still exercises the legacy scope-reclassification command.
+            _upsert_sqlite(database, [{**record, "title": "A regular paper", "is_in_scope": 1, "scope_reason": "main_proceedings"}])
             connection = sqlite3.connect(database)
             connection.execute(
                 """
                 UPDATE papers
-                SET is_in_scope = 1, scope_reason = 'main_proceedings'
-                """
+                SET title = ?, is_in_scope = 1, scope_reason = 'main_proceedings'
+                """, (record["title"],)
             )
             connection.commit()
             connection.close()

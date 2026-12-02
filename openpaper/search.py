@@ -17,6 +17,7 @@ from openpaper.activity import (
 from openpaper.favorites import ensure_favorite_schema
 from openpaper.publications import ensure_publication_schema
 from openpaper.text import normalize_abstract_text
+from openpaper.catalog import DEFAULT_TYPES, TYPE_LABELS, resolve_paper_id
 
 
 class SearchError(RuntimeError):
@@ -251,6 +252,7 @@ def get_search_facets(
     database_path: Path,
     *,
     now: datetime | None = None,
+    content_type: str = "default",
 ) -> dict[str, Any]:
     connection = _open_read_only(database_path)
     connection.row_factory = sqlite3.Row
@@ -294,7 +296,7 @@ def get_search_facets(
                    {today_count} AS today_update_count
             FROM papers AS p {index_hint}
             {active_join}
-            WHERE p.is_in_scope = 1
+            WHERE {_type_clause(content_type)}
               AND {active_scope}
             GROUP BY p.year, p.venue
             """,
@@ -368,6 +370,8 @@ def search_papers(
     page: int = 1,
     page_size: int = 20,
     now: datetime | None = None,
+    content_type: str = "default",
+    year_basis: str = "catalog",
 ) -> dict[str, Any]:
     if page < 1:
         raise SearchError("page must be greater than or equal to 1")
@@ -410,6 +414,8 @@ def search_papers(
             venue_values,
             active_scope=active_scope,
             active_parameters=active_parameters,
+            content_type=content_type,
+            year_basis=year_basis,
         )
         matched_authors: dict[str, list[dict[str, Any]]] = {}
         if normalized_mode == "author" and normalized_query:
@@ -437,6 +443,8 @@ def search_papers(
             rows = connection.execute(
                 f"""
                 SELECT p.*,
+                   (SELECT json_group_array(json_object('venue',venue,'year',event_year,'record_type',record_type))
+                    FROM (SELECT DISTINCT venue,event_year,record_type FROM paper_presentations WHERE paper_id=p.paper_id ORDER BY event_year,venue)) AS presentations_json,
                        NULL AS relevance,
                        NULL AS title_snippet,
                        NULL AS abstract_snippet
@@ -479,6 +487,8 @@ def search_papers(
             rows = connection.execute(
                 f"""
                 SELECT p.*,
+                   (SELECT json_group_array(json_object('venue',venue,'year',event_year,'record_type',record_type))
+                    FROM (SELECT DISTINCT venue,event_year,record_type FROM paper_presentations WHERE paper_id=p.paper_id ORDER BY event_year,venue)) AS presentations_json,
                        bm25(papers_fts, 8.0, 3.0, 1.0) AS relevance,
                        snippet(
                            papers_fts,
@@ -527,6 +537,8 @@ def search_papers(
             rows = connection.execute(
                 f"""
                 SELECT p.*,
+                   (SELECT json_group_array(json_object('venue',venue,'year',event_year,'record_type',record_type))
+                    FROM (SELECT DISTINCT venue,event_year,record_type FROM paper_presentations WHERE paper_id=p.paper_id ORDER BY event_year,venue)) AS presentations_json,
                        NULL AS relevance,
                        NULL AS title_snippet,
                        NULL AS abstract_snippet
@@ -542,6 +554,10 @@ def search_papers(
             [row["dblp_key"] for row in rows],
         )
         favorite_ids = _load_favorite_ids(
+            connection,
+            [_row_value(row, "paper_id", row["dblp_key"]) for row in rows],
+        )
+        favorite_folders = _load_favorite_folders(
             connection,
             [_row_value(row, "paper_id", row["dblp_key"]) for row in rows],
         )
@@ -569,6 +585,14 @@ def search_papers(
                     _row_value(row, "paper_id", row["dblp_key"])
                     in favorite_ids
                 ),
+                favorite_folder_id=favorite_folders.get(
+                    _row_value(row, "paper_id", row["dblp_key"]),
+                    (None, None),
+                )[0],
+                favorite_folder_name=favorite_folders.get(
+                    _row_value(row, "paper_id", row["dblp_key"]),
+                    (None, None),
+                )[1],
             )
             for row in rows
         ],
@@ -629,7 +653,7 @@ def get_random_paper(
                    {recommendation_weight} AS recommendation_weight
             FROM papers AS p {index_hint}
             {active_join}
-            WHERE p.is_in_scope = 1
+            WHERE {_type_clause('default')}
               AND {abstract_filter}
               AND {active_scope}
             GROUP BY p.venue, p.year
@@ -710,7 +734,7 @@ def get_random_paper(
             SELECT p.rowid
             FROM papers AS p {index_hint}
             {active_join}
-            WHERE p.is_in_scope = 1
+            WHERE {_type_clause('default')}
               AND {abstract_filter}
               AND {active_scope}
               AND p.venue = ?
@@ -730,6 +754,8 @@ def get_random_paper(
         row = connection.execute(
             """
             SELECT p.*,
+                   (SELECT json_group_array(json_object('venue',venue,'year',event_year,'record_type',record_type))
+                    FROM (SELECT DISTINCT venue,event_year,record_type FROM paper_presentations WHERE paper_id=p.paper_id ORDER BY event_year,venue)) AS presentations_json,
                    NULL AS relevance,
                    NULL AS title_snippet,
                    NULL AS abstract_snippet
@@ -748,6 +774,10 @@ def get_random_paper(
             connection,
             [_row_value(row, "paper_id", row["dblp_key"])],
         )
+        favorite_folders = _load_favorite_folders(
+            connection,
+            [_row_value(row, "paper_id", row["dblp_key"])],
+        )
         return _serialize_paper(
             row,
             affiliations.get(row["dblp_key"], ()),
@@ -756,6 +786,14 @@ def get_random_paper(
                 _row_value(row, "paper_id", row["dblp_key"])
                 in favorite_ids
             ),
+            favorite_folder_id=favorite_folders.get(
+                _row_value(row, "paper_id", row["dblp_key"]),
+                (None, None),
+            )[0],
+            favorite_folder_name=favorite_folders.get(
+                _row_value(row, "paper_id", row["dblp_key"]),
+                (None, None),
+            )[1],
         )
     except ActivityError as exc:
         raise SearchError(str(exc)) from exc
@@ -776,18 +814,25 @@ def get_paper(
         row = connection.execute(
             """
             SELECT p.*,
+                   (SELECT json_group_array(json_object('venue',venue,'year',event_year,'record_type',record_type))
+                    FROM (SELECT DISTINCT venue,event_year,record_type FROM paper_presentations WHERE paper_id=p.paper_id ORDER BY event_year,venue)) AS presentations_json,
                    NULL AS relevance,
                    NULL AS title_snippet,
                    NULL AS abstract_snippet
             FROM papers AS p
-            WHERE p.dblp_key = ? AND p.is_in_scope = 1
+            WHERE p.paper_id = ? AND p.is_in_scope = 1 AND p.record_type IN ('research','position')
             """,
-            (dblp_key,),
+            (resolve_paper_id(connection, dblp_key),),
         ).fetchone()
         if row is None:
             return None
+        dblp_key = row["dblp_key"]
         affiliations = _load_affiliations(connection, [dblp_key])
         favorite_ids = _load_favorite_ids(
+            connection,
+            [_row_value(row, "paper_id", row["dblp_key"])],
+        )
+        favorite_folders = _load_favorite_folders(
             connection,
             [_row_value(row, "paper_id", row["dblp_key"])],
         )
@@ -799,6 +844,14 @@ def get_paper(
                 _row_value(row, "paper_id", row["dblp_key"])
                 in favorite_ids
             ),
+            favorite_folder_id=favorite_folders.get(
+                _row_value(row, "paper_id", row["dblp_key"]),
+                (None, None),
+            )[0],
+            favorite_folder_name=favorite_folders.get(
+                _row_value(row, "paper_id", row["dblp_key"]),
+                (None, None),
+            )[1],
         )
     except ActivityError as exc:
         raise SearchError(str(exc)) from exc
@@ -829,11 +882,15 @@ def _build_filters(
     *,
     active_scope: str = "1 = 1",
     active_parameters: Sequence[Any] = (),
+    content_type: str = "default",
+    year_basis: str = "catalog",
 ) -> tuple[str, tuple[Any, ...]]:
-    clauses = ["p.is_in_scope = 1", active_scope]
+    if year_basis not in {"catalog", "presentation"}:
+        raise SearchError("year_basis must be catalog or presentation")
+    clauses = [_type_clause(content_type), active_scope]
     parameters: list[Any] = list(active_parameters)
     if year is not None:
-        clauses.append("p.year = ?")
+        clauses.append("p.year = ?" if year_basis == "catalog" else "EXISTS (SELECT 1 FROM paper_presentations pe WHERE pe.paper_id=p.paper_id AND pe.event_year=?)")
         parameters.append(year)
     if venues:
         placeholders = ", ".join("?" for _ in venues)
@@ -844,6 +901,13 @@ def _build_filters(
     return " AND ".join(clauses), tuple(parameters)
 
 
+def _type_clause(value: str) -> str:
+    types = DEFAULT_TYPES if value in {"default", "all"} else (value,)
+    if any(t not in DEFAULT_TYPES for t in types):
+        raise SearchError("本库仅收录所选会议的正式论文")
+    return "p.is_in_scope=1 AND p.record_type IN (" + ",".join("'"+t+"'" for t in types) + ")"
+
+
 def _serialize_paper(
     row: sqlite3.Row,
     affiliation_rows: Iterable[sqlite3.Row] = (),
@@ -851,6 +915,8 @@ def _serialize_paper(
     *,
     today_bounds: tuple[str, str] | None = None,
     is_favorite: bool = False,
+    favorite_folder_id: str | None = None,
+    favorite_folder_name: str | None = None,
 ) -> dict[str, Any]:
     authors: list[dict[str, Any]] = []
     raw_authors = row["authors_json"]
@@ -956,6 +1022,11 @@ def _serialize_paper(
             "conference",
         ),
         "year": row["year"],
+        "publication_year": _row_value(row, "bibliographic_year", None),
+        "publication_venue": _row_value(row, "publication_venue", None),
+        "record_type": _row_value(row, "record_type", "research"),
+        "record_type_label": TYPE_LABELS.get(_row_value(row, "record_type", "research"), "类型待核验"),
+        "presentations": json.loads(_row_value(row, "presentations_json", "[]") or "[]"),
         "doi": row["doi"],
         "dblp_url": row["dblp_url"] or None,
         "document_url": row["document_url"],
@@ -979,6 +1050,8 @@ def _serialize_paper(
             today_bounds,
         ),
         "is_favorite": is_favorite,
+        "favorite_folder_id": favorite_folder_id,
+        "favorite_folder_name": favorite_folder_name,
     }
 
 
@@ -987,6 +1060,7 @@ def get_favorite_papers(
     *,
     page: int = 1,
     page_size: int = 20,
+    folder_id: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     if page < 1:
@@ -1011,29 +1085,46 @@ def get_favorite_papers(
                 "total_pages": 1,
                 "items": [],
             }
+        normalized_folder = str(folder_id or "").strip() or None
+        folder_clause = ""
+        folder_parameters: tuple[str, ...] = ()
+        if normalized_folder is not None:
+            folder_clause = " AND f.folder_id = ?"
+            folder_parameters = (normalized_folder,)
+            if connection.execute(
+                "SELECT 1 FROM favorite_folders WHERE folder_id = ?",
+                (normalized_folder,),
+            ).fetchone() is None:
+                raise SearchError("favorite folder not found")
         total = int(
             connection.execute(
-                """
+                f"""
                 SELECT COUNT(*)
                 FROM favorites AS f
                 JOIN papers AS p ON p.paper_id = f.paper_id
-                WHERE p.is_in_scope = 1
-                """
+                WHERE p.is_in_scope=1 AND p.record_type IN ('research','position'){folder_clause}
+                """,
+                folder_parameters,
             ).fetchone()[0]
         )
         rows = connection.execute(
-            """
+            f"""
             SELECT p.*,
+                   (SELECT json_group_array(json_object('venue',venue,'year',event_year,'record_type',record_type))
+                    FROM (SELECT DISTINCT venue,event_year,record_type FROM paper_presentations WHERE paper_id=p.paper_id ORDER BY event_year,venue)) AS presentations_json,
                    NULL AS relevance,
                    NULL AS title_snippet,
-                   NULL AS abstract_snippet
+                   NULL AS abstract_snippet,
+                   f.folder_id AS favorite_folder_id,
+                   ff.name AS favorite_folder_name
             FROM favorites AS f
             JOIN papers AS p ON p.paper_id = f.paper_id
-            WHERE p.is_in_scope = 1
+            JOIN favorite_folders AS ff ON ff.folder_id = f.folder_id
+            WHERE p.is_in_scope=1 AND p.record_type IN ('research','position'){folder_clause}
             ORDER BY f.created_at DESC, f.paper_id
             LIMIT ? OFFSET ?
             """,
-            (page_size, (page - 1) * page_size),
+            (*folder_parameters, page_size, (page - 1) * page_size),
         ).fetchall()
         affiliations = _load_affiliations(
             connection,
@@ -1050,6 +1141,8 @@ def get_favorite_papers(
                     affiliations.get(row["dblp_key"], ()),
                     today_bounds=today_bounds,
                     is_favorite=True,
+                    favorite_folder_id=row["favorite_folder_id"],
+                    favorite_folder_name=row["favorite_folder_name"],
                 )
                 for row in rows
             ],
@@ -1081,6 +1174,36 @@ def _load_favorite_ids(
         for row in connection.execute(
             f"SELECT paper_id FROM favorites "
             f"WHERE paper_id IN ({placeholders})",
+            normalized,
+        )
+    }
+
+
+def _load_favorite_folders(
+    connection: sqlite3.Connection,
+    paper_ids: Sequence[str],
+) -> dict[str, tuple[str, str]]:
+    normalized = tuple(dict.fromkeys(str(value) for value in paper_ids))
+    if not normalized:
+        return {}
+    table_exists = connection.execute(
+        """
+        SELECT 1 FROM sqlite_master
+        WHERE type = 'table' AND name = 'favorites'
+        """
+    ).fetchone()
+    if table_exists is None:
+        return {}
+    placeholders = ", ".join("?" for _ in normalized)
+    return {
+        str(row[0]): (str(row[1]), str(row[2]))
+        for row in connection.execute(
+            f"""
+            SELECT f.paper_id, f.folder_id, ff.name
+            FROM favorites AS f
+            JOIN favorite_folders AS ff ON ff.folder_id = f.folder_id
+            WHERE f.paper_id IN ({placeholders})
+            """,
             normalized,
         )
     }

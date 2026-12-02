@@ -187,10 +187,17 @@ def ensure_system_schema(
 def get_system_settings(
     database_path: Path,
     config_path: Path,
+    *,
+    initialize: bool = True,
 ) -> dict[str, Any]:
-    ensure_system_schema(database_path, config_path)
+    # Standalone callers may need migrations; the running web app already
+    # initializes once at startup and must keep GET requests read-only.
+    if initialize:
+        ensure_system_schema(database_path, config_path)
     _, catalog = load_venue_config(config_path)
-    connection = sqlite3.connect(database_path)
+    connection = sqlite3.connect(
+        f"{database_path.resolve().as_uri()}?mode=ro", uri=True
+    )
     connection.row_factory = sqlite3.Row
     try:
         row = connection.execute(
@@ -240,6 +247,23 @@ def get_system_settings(
                 for source in catalog
             ],
         }
+    finally:
+        connection.close()
+
+
+def get_runtime_settings(database_path: Path) -> dict[str, Any]:
+    """Read initialized settings without migrations or paper-count scans."""
+    connection = sqlite3.connect(
+        f"{database_path.resolve().as_uri()}?mode=ro", uri=True
+    )
+    connection.row_factory = sqlite3.Row
+    try:
+        row = connection.execute(
+            "SELECT * FROM system_settings WHERE settings_id = 1"
+        ).fetchone()
+        if row is None:
+            raise SettingsError("system settings are missing")
+        return _serialize_settings(row)
     finally:
         connection.close()
 
@@ -578,9 +602,12 @@ def get_daily_update_digest(
     config_path: Path,
     *,
     now: datetime | None = None,
+    initialize: bool = True,
 ) -> dict[str, Any]:
     """Summarize today's latest update outcome for the daily UI reminder."""
-    settings = get_system_settings(database_path, config_path)["settings"]
+    if initialize:
+        ensure_system_schema(database_path, config_path)
+    settings = get_runtime_settings(database_path)
     timezone_name = settings["timezone"]
     try:
         local_timezone = ZoneInfo(timezone_name)
@@ -668,6 +695,16 @@ def _daily_digest_item(
             if run["status"] in {"completed", "partial"}:
                 summary = _parse_json(run["summary_json"])
                 count, message = _digest_result(job_type, summary)
+                blocked_sources = _non_negative_int(
+                    len(summary.get("warnings", []))
+                    if isinstance(summary, dict)
+                    and isinstance(summary.get("warnings"), list)
+                    else 0
+                )
+                if job_type == "metadata_sync" and blocked_sources:
+                    message = (
+                        f"{message}，{blocked_sources} 个来源被站点验证拦截"
+                    )
                 if run["status"] == "partial":
                     if job_type == "metadata_sync" and count == 0:
                         message = "未发现新论文"

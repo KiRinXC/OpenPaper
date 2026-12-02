@@ -1,0 +1,11 @@
+**
+!openpaper/
+!openpaper/*.py
+!config/
+!config/*.json
+!frontend/
+!frontend/dist/
+!frontend/dist/**
+!deploy/
+!deploy/Dockerfile.catalog-repair
+!deploy/Dockerfile.catalog-repair.dockerignore

@@ -104,3 +104,39 @@ def test_favorites_updates_and_discovery_controls_are_exposed() -> None:
     assert ".favorite-button" in styles
     assert ".today-update-tag" in styles
     assert ".favorites-page" in styles
+
+
+def test_favorite_folder_management_and_selection_are_exposed() -> None:
+    app = (ROOT / "frontend" / "src" / "App.tsx").read_text(
+        encoding="utf-8"
+    )
+    types = (ROOT / "frontend" / "src" / "types.ts").read_text(
+        encoding="utf-8"
+    )
+    styles = (ROOT / "frontend" / "src" / "styles.css").read_text(
+        encoding="utf-8"
+    )
+
+    assert "FavoriteFolder" in types
+    assert "favorite_folder_id" in types
+    assert "/api/favorite-folders" in app
+    assert "默认收藏夹" in app
+    assert "新建收藏夹" in app
+    assert "重命名" in app
+    assert "删除收藏夹" in app
+    assert "收藏到" in app
+    assert "favorite-folder-picker" in styles
+    assert "favorite-folders-sidebar" in styles
+    assert "onPointerDown" in app
+    assert "setPointerCapture" in app
+    assert "onPointerUp" in app
+    assert "onContextMenu" in app
+    assert 'aria-haspopup="menu"' in app
+    assert "Escape" in app
+    assert 'body: JSON.stringify({ folder_id: folder.folder_id })' in app
+    assert 'method: next ? "PUT" : "DELETE"' in app
+    assert "compactFavorite" not in app
+    assert "is-compact" not in styles
+    assert "favorite-folder-trigger" not in app
+    assert ".favorite-folder-trigger" not in styles
+    assert "targetFolderId !== folderId" in app

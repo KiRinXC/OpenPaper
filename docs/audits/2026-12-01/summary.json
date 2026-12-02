@@ -1,0 +1,32 @@
+{
+  "snapshot_at": "2026-12-01T13:17:08.380547+00:00",
+  "total_records": 93623,
+  "visible_records": 92169,
+  "conference_years": 84,
+  "current_dblp_records": 77096,
+  "missing_dblp_ids": 0,
+  "stale_dblp_ids": 1,
+  "official_conference_years_enumerated": 39,
+  "duplicate_groups_2026": 55,
+  "duplicate_extra_rows_2026": 55,
+  "duplicate_extra_rows_by_venue": {
+    "CCS": 3,
+    "ASPLOS": 7,
+    "MICRO": 9,
+    "ISCA": 8,
+    "ICLR": 8,
+    "HPCA": 11,
+    "S&P": 8,
+    "AAAI": 1
+  },
+  "issue_rows_by_category": {
+    "invited_talk_as_paper": 15,
+    "wrong_year_and_type": 1,
+    "keynote_as_paper": 3,
+    "other_conference_labelled_AAAI": 122,
+    "hidden_by_scope": 73,
+    "not_in_current_official_listing": 14,
+    "same_doi_multiple_years": 14
+  },
+  "cross_year_doi_groups": 7
+}

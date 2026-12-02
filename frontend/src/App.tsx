@@ -12,21 +12,29 @@ import {
   ExternalLink,
   FileText,
   Filter,
+  Pencil,
   PlayCircle,
+  Plus,
   RefreshCw,
+  LogOut,
   RotateCcw,
   Save,
   Search,
   Settings,
   Shuffle,
   SlidersHorizontal,
+  Trash2,
   UserRound,
   X,
 } from "lucide-react";
 import {
+  createContext,
   FormEvent,
   Fragment,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
   ReactNode,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -34,11 +42,14 @@ import {
 } from "react";
 import katex from "katex";
 
+import LoginGate from "./LoginGate";
+
 import type {
   DailyUpdateDigest,
   DailyUpdateItem,
   DailyUpdateState,
   Facets,
+  FavoriteFolder,
   FavoritesResponse,
   JobsResponse,
   JobRunStatus,
@@ -70,6 +81,18 @@ const EMPTY_FACETS: Facets = {
   max_year: null,
 };
 
+function PaperProvenance({ paper }: { paper: Paper }) {
+  const appearances = [...new Set((paper.presentations || [])
+    .filter((event) => event.year !== (paper.publication_year ?? paper.year) || event.venue !== paper.venue)
+    .map((event) => `${event.venue} ${event.year} 展示`))];
+  return <>
+    {paper.record_type !== "research" && <span className="provisional-tag">{paper.record_type_label}</span>}
+    <span>{paper.venue}</span>
+    <span>{paper.publication_year ? `${paper.publication_year} 发表` : `${paper.year} 展示／收录`}</span>
+    {appearances.map((text) => <span key={text}>{text}</span>)}
+  </>;
+}
+
 function readUrlState() {
   const params = new URLSearchParams(window.location.search);
   const parsedYear = Number(params.get("year"));
@@ -84,7 +107,81 @@ function readUrlState() {
   };
 }
 
+type SessionValue = {
+  username: string;
+  logout: () => Promise<void>;
+};
+
+const SessionContext = createContext<SessionValue | null>(null);
+
+type AuthSession = {
+  enabled: boolean;
+  authenticated: boolean;
+  username?: string;
+};
+
+function LogoutControl() {
+  const session = useContext(SessionContext);
+  if (!session) return null;
+  return (
+    <button
+      type="button"
+      className="header-settings"
+      onClick={() => void session.logout()}
+    >
+      <LogOut size={18} aria-hidden="true" />
+      <span>退出</span>
+    </button>
+  );
+}
+
 function App() {
+  const [phase, setPhase] = useState<"loading" | "login" | "app">("loading");
+  const [username, setUsername] = useState("");
+  const [authEnabled, setAuthEnabled] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/auth/session", {
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("session");
+        return (await response.json()) as AuthSession;
+      })
+      .then((session) => {
+        setAuthEnabled(session.enabled);
+        if (!session.enabled || session.authenticated) {
+          setUsername(session.username ?? "");
+          setPhase("app");
+          return;
+        }
+        setPhase("login");
+      })
+      .catch((reason: Error) => {
+        if (reason.name !== "AbortError") setPhase("login");
+      });
+    return () => controller.abort();
+  }, []);
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setUsername("");
+    setPhase("login");
+  }
+
+  if (phase !== "app") return <LoginGate pending={phase === "loading"} />;
+  return (
+    <SessionContext.Provider
+      value={authEnabled ? { username, logout } : null}
+    >
+      <OpenPaperApp />
+    </SessionContext.Provider>
+  );
+}
+
+function OpenPaperApp() {
   const isSettingsPage = window.location.pathname === "/settings";
   const isFavoritesPage = window.location.pathname === "/favorites";
   return (
@@ -393,10 +490,20 @@ function LibraryPage() {
     setMobileFiltersOpen(false);
   }
 
-  function updateFavoriteState(paperId: string, isFavorite: boolean) {
+  function updateFavoriteState(
+    paperId: string,
+    isFavorite: boolean,
+    nextFolderId: string | null = null,
+    folderName: string | null = null,
+  ) {
     setRandomPaper((current) =>
       current?.paper_id === paperId
-        ? { ...current, is_favorite: isFavorite }
+        ? {
+            ...current,
+            is_favorite: isFavorite,
+            favorite_folder_id: nextFolderId,
+            favorite_folder_name: folderName,
+          }
         : current,
     );
     setResults((current) =>
@@ -405,7 +512,12 @@ function LibraryPage() {
             ...current,
             items: current.items.map((paper) =>
               paper.paper_id === paperId
-                ? { ...paper, is_favorite: isFavorite }
+                ? {
+                    ...paper,
+                    is_favorite: isFavorite,
+                    favorite_folder_id: nextFolderId,
+                    favorite_folder_name: folderName,
+                  }
                 : paper,
             ),
           }
@@ -453,6 +565,7 @@ function LibraryPage() {
               <Settings size={18} aria-hidden="true" />
               <span>设置</span>
             </a>
+            <LogoutControl />
           </div>
         </div>
       </header>
@@ -487,13 +600,12 @@ function LibraryPage() {
                   {AREA_LABELS[randomPaper.area] ?? randomPaper.area}
                 </span>
                 {randomPaper.publication_status === "provisional" && (
-                  <span className="provisional-tag">预收录</span>
+                  <span className="provisional-tag" title="已获会议官方录用，完整题录仍在核验；核验完成后此标记自动消失。">预收录</span>
                 )}
                 {randomPaper.updated_today && (
                   <span className="today-update-tag">今日更新</span>
                 )}
-                <span>{randomPaper.venue}</span>
-                <span>{randomPaper.year}</span>
+                <PaperProvenance paper={randomPaper} />
               </div>
               <h1 id="discovery-title">{randomPaper.title}</h1>
               <p className="discovery-authors">
@@ -801,6 +913,8 @@ function LibraryPage() {
 
 function FavoritesPage() {
   const [page, setPage] = useState(1);
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const [folders, setFolders] = useState<FavoriteFolder[]>([]);
   const [payload, setPayload] = useState<FavoritesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -812,6 +926,7 @@ function FavoritesPage() {
       page: String(page),
       page_size: "20",
     });
+    if (folderId) params.set("folder_id", folderId);
     setLoading(true);
     setError(null);
     fetch("/api/favorites?" + params.toString(), {
@@ -833,12 +948,120 @@ function FavoritesPage() {
         }
       });
     return () => controller.abort();
-  }, [page, requestVersion]);
+  }, [folderId, page, requestVersion]);
 
-  function updateFavoriteState(paperId: string, isFavorite: boolean) {
-    if (isFavorite) return;
+  useEffect(() => {
+    fetch("/api/favorite-folders", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readApiError(response));
+        return response.json() as Promise<FavoriteFolder[]>;
+      })
+      .then(setFolders)
+      .catch((reason: Error) => setError(reason.message));
+  }, [requestVersion]);
+
+  async function createFolder() {
+    try {
+      const name = window.prompt("新建收藏夹");
+      if (!name?.trim()) return;
+      const response = await fetch("/api/favorite-folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      if (!response.ok) throw new Error(await readApiError(response));
+      const folder = (await response.json()) as FavoriteFolder;
+      setFolders((current) => [...current, folder]);
+      setFolderId(folder.folder_id);
+      setPage(1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "创建收藏夹失败");
+    }
+  }
+
+  async function renameFolder(folder: FavoriteFolder) {
+    try {
+      const name = window.prompt("重命名", folder.name);
+      if (!name?.trim() || name.trim() === folder.name) return;
+      const response = await fetch(
+        `/api/favorite-folders/${encodeURIComponent(folder.folder_id)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        },
+      );
+      if (!response.ok) throw new Error(await readApiError(response));
+      const updated = (await response.json()) as FavoriteFolder;
+      setFolders((current) =>
+        current.map((item) =>
+          item.folder_id === updated.folder_id ? updated : item,
+        ),
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "重命名收藏夹失败");
+    }
+  }
+
+  async function removeFolder(folder: FavoriteFolder) {
+    try {
+      if (!window.confirm(`删除收藏夹“${folder.name}”？论文将移回默认收藏夹。`)) {
+        return;
+      }
+      const response = await fetch(
+        `/api/favorite-folders/${encodeURIComponent(folder.folder_id)}`,
+        { method: "DELETE" },
+      );
+      if (!response.ok) throw new Error(await readApiError(response));
+      setFolders((current) =>
+        current.filter((item) => item.folder_id !== folder.folder_id),
+      );
+      if (folderId === folder.folder_id) setFolderId("default");
+      setPage(1);
+      setRequestVersion((value) => value + 1);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "删除收藏夹失败");
+    }
+  }
+
+  function updateFavoriteState(
+    paperId: string,
+    isFavorite: boolean,
+    nextFolderId: string | null = null,
+    folderName: string | null = null,
+  ) {
     setPayload((current) => {
       if (!current) return current;
+      if (
+        isFavorite &&
+        nextFolderId !== null &&
+        thisFolderIsFiltered(nextFolderId)
+      ) {
+        const items = current.items.filter(
+          (paper) => paper.paper_id !== paperId,
+        );
+        const total = Math.max(0, current.total - 1);
+        return {
+          ...current,
+          items,
+          total,
+          total_pages: Math.max(1, Math.ceil(total / current.page_size)),
+        };
+      }
+      if (isFavorite) {
+        return {
+          ...current,
+          items: current.items.map((paper) =>
+            paper.paper_id === paperId
+              ? {
+                  ...paper,
+                  favorite_folder_id: nextFolderId,
+                  favorite_folder_name: folderName,
+                }
+              : paper,
+          ),
+        };
+      }
       const items = current.items.filter(
         (paper) => paper.paper_id !== paperId,
       );
@@ -846,6 +1069,10 @@ function FavoritesPage() {
       const totalPages = Math.max(1, Math.ceil(total / current.page_size));
       return { ...current, items, total, total_pages: totalPages };
     });
+  }
+
+  function thisFolderIsFiltered(targetFolderId: string) {
+    return folderId !== null && targetFolderId !== folderId;
   }
 
   useEffect(() => {
@@ -876,6 +1103,7 @@ function FavoritesPage() {
               <Settings size={18} aria-hidden="true" />
               <span>设置</span>
             </a>
+            <LogoutControl />
           </div>
         </div>
       </header>
@@ -890,7 +1118,73 @@ function FavoritesPage() {
           </p>
         </div>
 
-        <section className="favorites-results" aria-live="polite">
+        <div className="favorites-layout">
+          <aside className="favorite-folders-sidebar" aria-label="收藏夹">
+            <div className="favorite-folders-heading">
+              <span>收藏夹</span>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={() => void createFolder()}
+                aria-label="新建收藏夹"
+                title="新建收藏夹"
+              >
+                <Plus size={17} aria-hidden="true" />
+              </button>
+            </div>
+            <button
+              className={`favorite-folder-row${folderId === null ? " is-active" : ""}`}
+              type="button"
+              onClick={() => {
+                setFolderId(null);
+                setPage(1);
+              }}
+            >
+              <span>全部收藏</span>
+              <span>{formatNumber(folders.reduce((total, folder) => total + folder.paper_count, 0))}</span>
+            </button>
+            {folders.map((folder) => (
+              <div
+                className="favorite-folder-row-wrap"
+                key={folder.folder_id}
+              >
+                <button
+                  className={`favorite-folder-row${folderId === folder.folder_id ? " is-active" : ""}`}
+                  type="button"
+                  onClick={() => {
+                    setFolderId(folder.folder_id);
+                    setPage(1);
+                  }}
+                >
+                  <span>{folder.name}</span>
+                  <span>{formatNumber(folder.paper_count)}</span>
+                </button>
+                {!folder.is_default && (
+                  <span className="favorite-folder-actions">
+                    <button
+                      className="icon-button"
+                      type="button"
+                      onClick={() => void renameFolder(folder)}
+                      aria-label={`重命名 ${folder.name}`}
+                      title="重命名"
+                    >
+                      <Pencil size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      className="icon-button is-danger"
+                      type="button"
+                      onClick={() => void removeFolder(folder)}
+                      aria-label={`删除收藏夹 ${folder.name}`}
+                      title="删除收藏夹"
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </span>
+                )}
+              </div>
+            ))}
+          </aside>
+          <section className="favorites-results" aria-live="polite">
           <div className="results-heading">
             <div>
               <p className="section-kicker">收藏列表</p>
@@ -940,7 +1234,8 @@ function FavoritesPage() {
               </a>
             </div>
           )}
-        </section>
+          </section>
+        </div>
       </main>
 
       <footer className="site-footer">
@@ -1132,6 +1427,7 @@ function SettingsPage() {
               <ArrowLeft size={18} aria-hidden="true" />
               <span>返回论文库</span>
             </a>
+            <LogoutControl />
           </div>
         </div>
       </header>
@@ -1262,7 +1558,7 @@ function SettingsPage() {
                 <div>
                   <h2 id="recommendation-title">随机发现偏好</h2>
                   <p>
-                    仅影响首页“随机发现”；预收录论文按最新文章参与推荐。
+                    仅影响首页“随机发现”；官方已录用的论文按最新文章参与推荐。
                   </p>
                 </div>
                 <button
@@ -1677,16 +1973,135 @@ function FavoriteButton({
   onChange,
 }: {
   paper: Paper;
-  onChange?: (paperId: string, isFavorite: boolean) => void;
+  onChange?: (
+    paperId: string,
+    isFavorite: boolean,
+    folderId?: string | null,
+    folderName?: string | null,
+  ) => void;
 }) {
   const [isFavorite, setIsFavorite] = useState(paper.is_favorite);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [folders, setFolders] = useState<FavoriteFolder[]>([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const controlRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
     setIsFavorite(paper.is_favorite);
     setError(null);
   }, [paper.is_favorite, paper.paper_id]);
+
+  useEffect(() => {
+    if (!pickerOpen || folders.length > 0) return;
+    fetch("/api/favorite-folders", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(await readApiError(response));
+        return response.json() as Promise<FavoriteFolder[]>;
+      })
+      .then(setFolders)
+      .catch(() => undefined);
+  }, [folders.length, pickerOpen]);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+
+    function closeOnOutsidePointer(event: PointerEvent) {
+      const target = event.target;
+      if (target instanceof Node && !controlRef.current?.contains(target)) {
+        setPickerOpen(false);
+      }
+    }
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setPickerOpen(false);
+    }
+
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [pickerOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
+
+  function clearLongPress() {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }
+
+  function handlePointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || pending) {
+      suppressClickRef.current = false;
+      return;
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressClickRef.current = true;
+      setPickerOpen(true);
+    }, 500);
+  }
+
+  function handlePointerEnd(event: ReactPointerEvent<HTMLButtonElement>) {
+    clearLongPress();
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function handlePointerCancel(event: ReactPointerEvent<HTMLButtonElement>) {
+    suppressClickRef.current = false;
+    handlePointerEnd(event);
+  }
+
+  function handleContextMenu(event: ReactMouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    if (pending) return;
+    suppressClickRef.current = true;
+    setPickerOpen(true);
+  }
+
+  async function moveToFolder(folder: FavoriteFolder) {
+    setPickerOpen(false);
+    setPending(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/favorites/${encodeURIComponent(paper.paper_id)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ folder_id: folder.folder_id }),
+        },
+      );
+      if (!response.ok) throw new Error(await readApiError(response));
+      setIsFavorite(true);
+      onChange?.(
+        paper.paper_id,
+        true,
+        folder.folder_id,
+        folder.name,
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "收藏操作失败，请重试。");
+    } finally {
+      setPending(false);
+    }
+  }
 
   async function toggleFavorite() {
     if (pending) return;
@@ -1704,9 +2119,16 @@ function FavoriteButton({
       const payload = (await response.json()) as {
         paper_id: string;
         is_favorite: boolean;
+        favorite_folder_id: string | null;
+        favorite_folder_name: string | null;
       };
       setIsFavorite(payload.is_favorite);
-      onChange?.(payload.paper_id, payload.is_favorite);
+      onChange?.(
+        payload.paper_id,
+        payload.is_favorite,
+        payload.favorite_folder_id,
+        payload.favorite_folder_name,
+      );
     } catch (reason) {
       setIsFavorite(previous);
       setError(
@@ -1718,13 +2140,27 @@ function FavoriteButton({
   }
 
   return (
-    <div className="favorite-control">
+    <div className="favorite-control" ref={controlRef}>
       <button
         className={`favorite-button${isFavorite ? " is-favorite" : ""}`}
         type="button"
-        onClick={toggleFavorite}
+        onClick={() => {
+          if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+          }
+          void toggleFavorite();
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={clearLongPress}
+        onContextMenu={handleContextMenu}
         disabled={pending}
         aria-pressed={isFavorite}
+        aria-haspopup="menu"
+        aria-expanded={pickerOpen}
+        title={isFavorite ? "移动到收藏夹" : "收藏到指定收藏夹"}
         aria-label={isFavorite ? `取消收藏 ${paper.title}` : `收藏 ${paper.title}`}
       >
         <Bookmark
@@ -1734,6 +2170,21 @@ function FavoriteButton({
         />
         <span>{pending ? "保存中" : isFavorite ? "已收藏" : "收藏"}</span>
       </button>
+      {pickerOpen && (
+        <div className="favorite-folder-picker" role="menu">
+          {folders.map((folder) => (
+            <button
+              key={folder.folder_id}
+              type="button"
+              role="menuitem"
+              className={paper.favorite_folder_id === folder.folder_id ? " is-selected" : ""}
+              onClick={() => void moveToFolder(folder)}
+            >
+              {folder.name}
+            </button>
+          ))}
+        </div>
+      )}
       {error && (
         <span className="favorite-error" role="alert">
           {error}
@@ -1752,7 +2203,12 @@ function PaperCard({
   paper: Paper;
   hasQuery: boolean;
   searchMode: SearchMode;
-  onFavoriteChange?: (paperId: string, isFavorite: boolean) => void;
+  onFavoriteChange?: (
+    paperId: string,
+    isFavorite: boolean,
+    folderId?: string | null,
+    folderName?: string | null,
+  ) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const matchedPositions = new Set(
@@ -1774,13 +2230,17 @@ function PaperCard({
           {AREA_LABELS[paper.area] ?? paper.area}
         </span>
         {paper.publication_status === "provisional" && (
-          <span className="provisional-tag">预收录</span>
+          <span className="provisional-tag" title="已获会议官方录用，完整题录仍在核验；核验完成后此标记自动消失。">预收录</span>
         )}
         {paper.updated_today && (
           <span className="today-update-tag">今日更新</span>
         )}
-        <span>{paper.venue}</span>
-        <span>{paper.year}</span>
+        {paper.favorite_folder_name && (
+          <span className="favorite-folder-tag">
+            {paper.favorite_folder_name}
+          </span>
+        )}
+        <PaperProvenance paper={paper} />
       </div>
       <h3>
         <AcademicText value={paper.title_snippet || paper.title} />
@@ -1886,7 +2346,10 @@ function PaperCard({
           )}
         </div>
         <div className="paper-action-controls">
-          <FavoriteButton paper={paper} onChange={onFavoriteChange} />
+          <FavoriteButton
+            paper={paper}
+            onChange={onFavoriteChange}
+          />
           {canExpand && (
             <button
               className="expand-button"

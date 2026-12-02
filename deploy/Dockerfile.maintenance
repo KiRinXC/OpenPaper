@@ -1,0 +1,5 @@
+# Apply a backend-only fix to an already tested runtime and frontend build.
+# Pass a locally preserved, immutable base image tag when building a release.
+ARG OPENPAPER_BASE_IMAGE=openpaper:local
+FROM ${OPENPAPER_BASE_IMAGE}
+COPY --chown=openpaper:openpaper openpaper/ /app/openpaper/

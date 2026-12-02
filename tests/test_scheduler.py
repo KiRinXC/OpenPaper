@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -11,11 +12,16 @@ import pytest
 from openpaper.dblp import DblpError, upsert_authors, upsert_sqlite
 from openpaper.scheduler import (
     MetadataSyncError,
+    _acquire_lock,
+    _claim_pending_request,
+    _execute_job,
     _job_is_due,
+    _next_due_job,
+    _refresh_lock,
     run_job_once,
     run_metadata_sync,
 )
-from openpaper.settings import get_system_settings, update_system_settings
+from openpaper.settings import get_system_settings, request_job, update_system_settings
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +70,102 @@ def _configure_years(database: Path, start: int, end: int) -> None:
             "enabled_sources": ["ASPLOS"],
         },
     )
+
+
+def test_scheduler_poll_does_not_migrate_or_scan_papers(tmp_path: Path) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    original_connect = sqlite3.connect
+    statements: list[str] = []
+
+    def read_only_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connection.execute("PRAGMA query_only = ON")
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    with patch("sqlite3.connect", side_effect=read_only_connect):
+        _next_due_job(database, CONFIG_PATH)
+
+    assert statements
+    assert not any("FROM papers" in sql for sql in statements)
+    assert not any("CREATE " in sql or "DROP " in sql for sql in statements)
+
+
+def test_refreshed_lock_excludes_competitor_after_long_job(tmp_path: Path) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    assert _acquire_lock(database, "long-job")
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute(
+            "UPDATE scheduler_lock SET heartbeat_at = ?",
+            ((datetime.now(timezone.utc) - timedelta(hours=7)).isoformat(),),
+        )
+    connection.close()
+
+    assert not _refresh_lock(database, "wrong-owner")
+    assert _refresh_lock(database, "long-job")
+    assert not _acquire_lock(database, "competitor")
+
+
+def test_job_heartbeats_while_running_and_releases_lock(tmp_path: Path) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    refreshed = threading.Event()
+
+    def refresh(*args):
+        result = _refresh_lock(*args)
+        if result:
+            refreshed.set()
+        return result
+
+    def job(*args, **kwargs):
+        assert refreshed.wait(5), "heartbeat did not run during the job"
+        assert not _acquire_lock(database, "competitor")
+        return {}
+
+    with (
+        patch("openpaper.scheduler.LOCK_HEARTBEAT_SECONDS", 0.01),
+        patch("openpaper.scheduler._refresh_lock", side_effect=refresh),
+        patch("openpaper.scheduler.run_metadata_sync", side_effect=job),
+    ):
+        result = run_job_once(
+            database, CONFIG_PATH, job_type="metadata_sync", data_directory=tmp_path
+        )
+
+    assert result["status"] == "completed"
+    connection = sqlite3.connect(database)
+    assert connection.execute("SELECT * FROM scheduler_lock").fetchall() == []
+    connection.close()
+    assert not any(t.name == "openpaper-lock-heartbeat" for t in threading.enumerate())
+
+
+def test_job_start_failure_releases_lock_and_restores_request(tmp_path: Path) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    request_job(database, "metadata_sync")
+    request = _claim_pending_request(database)
+    assert request is not None
+    connection = sqlite3.connect(database)
+    connection.executescript(
+        "CREATE TRIGGER reject_job BEFORE INSERT ON job_runs "
+        "BEGIN SELECT RAISE(ABORT, 'cannot start job'); END;"
+    )
+    connection.close()
+
+    with pytest.raises(sqlite3.IntegrityError, match="cannot start job"):
+        _execute_job(
+            database, CONFIG_PATH, job_type="metadata_sync", trigger_type="manual",
+            env_path=tmp_path / ".env", data_directory=tmp_path,
+            owner="test-worker", request_id=request["request_id"],
+        )
+
+    connection = sqlite3.connect(database)
+    assert connection.execute("SELECT * FROM scheduler_lock").fetchall() == []
+    assert connection.execute("SELECT status FROM job_requests").fetchone()[0] == "pending"
+    connection.close()
+    assert not any(t.name == "openpaper-lock-heartbeat" for t in threading.enumerate())
 
 
 def _insert_job_run(
@@ -242,6 +344,57 @@ def test_metadata_sync_continues_after_dblp_failure(
             "message": "DBLP unavailable",
         }
     ]
+
+
+@patch("openpaper.scheduler.sync_prepublication_sources")
+@patch("openpaper.scheduler.fetch_year")
+def test_metadata_sync_reports_blocked_source_as_partial(
+    fetch_year_mock,
+    prepublication_mock,
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "openpaper.sqlite3"
+    _configure_years(database, 2026, 2026)
+    fetch_year_mock.return_value = []
+    blocked = {
+        "url": "https://example.test/program",
+        "error": "source returned an anti-bot challenge",
+        "kind": "blocked",
+    }
+    prepublication_mock.return_value = {
+        "runs": [
+            {
+                "venue": "ASPLOS",
+                "source": "asplos_program",
+                "inserted_keys": [],
+                "errors": [blocked],
+            }
+        ],
+        "fetched": 0,
+        "inserted": 0,
+        "updated": 0,
+        "errors": [blocked],
+    }
+
+    result = run_metadata_sync(
+        database,
+        CONFIG_PATH,
+        data_directory=tmp_path,
+    )
+
+    assert result["partial"] is True
+    assert result["errors"] == [
+        {
+            "year": 2026,
+            "stage": "prepublication",
+            "venue": "ASPLOS",
+            "source": "asplos_program",
+            "url": "https://example.test/program",
+            "message": "source returned an anti-bot challenge",
+            "kind": "blocked",
+        }
+    ]
+    assert result["warnings"] == result["errors"]
 
 
 @patch("openpaper.scheduler.sync_prepublication_sources")

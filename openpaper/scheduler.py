@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,7 @@ from openpaper.settings import (
     SettingsError,
     ensure_system_schema,
     get_active_sources,
+    get_runtime_settings,
     get_system_settings,
     request_job,
 )
@@ -34,6 +36,9 @@ from openpaper.settings import (
 
 class SchedulerError(RuntimeError):
     """Raised when an automated OpenPaper job cannot run safely."""
+
+
+LOCK_HEARTBEAT_SECONDS = 60
 
 
 class MetadataSyncError(SchedulerError):
@@ -149,6 +154,7 @@ def run_metadata_sync(
     new_keys: list[str] = []
     updated_by_year: dict[str, dict[str, Any]] = {}
     errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
     successful_stages = 0
     for year in years:
         records: list[dict[str, Any]] = []
@@ -238,19 +244,25 @@ def run_metadata_sync(
             successful_stages += 1
         for report in prepublication["runs"]:
             for source_error in report.get("errors", []):
-                errors.append(
-                    {
-                        "year": year,
-                        "stage": "prepublication",
-                        "venue": report.get("venue"),
-                        "source": report.get("source"),
-                        "url": source_error.get("url"),
-                        "message": source_error.get(
-                            "error",
-                            str(source_error),
-                        ),
-                    }
-                )
+                entry = {
+                    "year": year,
+                    "stage": "prepublication",
+                    "venue": report.get("venue"),
+                    "source": report.get("source"),
+                    "url": source_error.get("url"),
+                    "message": source_error.get(
+                        "error",
+                        str(source_error),
+                    ),
+                }
+                kind = source_error.get("kind")
+                if kind == "not_available":
+                    continue
+                if kind:
+                    entry["kind"] = kind
+                errors.append(entry)
+                if kind == "blocked":
+                    warnings.append(entry)
         prepublication_keys = [
             key
             for report in prepublication["runs"]
@@ -296,6 +308,7 @@ def run_metadata_sync(
         "abstract_request": abstract_request,
         "partial": bool(errors) and successful_stages > 0,
         "errors": errors,
+        "warnings": warnings,
     }
     if errors and successful_stages == 0:
         raise MetadataSyncError(
@@ -412,29 +425,41 @@ def _execute_job(
         raise SchedulerError("another OpenPaper update job is running")
     run_id = str(uuid.uuid4())
     started_at = _now()
-    connection = sqlite3.connect(database_path, timeout=30)
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = threading.Thread(
+        target=_maintain_lock,
+        args=(database_path, owner, heartbeat_stop),
+        name="openpaper-lock-heartbeat",
+        daemon=True,
+    )
+    heartbeat_started = False
+    run_created = False
     try:
-        with connection:
-            connection.execute(
-                """
-                INSERT INTO job_runs (
-                    run_id, job_type, trigger_type, status, started_at
-                ) VALUES (?, ?, ?, 'running', ?)
-                """,
-                (run_id, job_type, trigger_type, started_at),
-            )
-            if request_id:
+        heartbeat_thread.start()
+        heartbeat_started = True
+        connection = sqlite3.connect(database_path, timeout=30)
+        try:
+            with connection:
                 connection.execute(
                     """
-                    UPDATE job_requests
-                    SET status = 'running', started_at = ?, run_id = ?
-                    WHERE request_id = ?
+                    INSERT INTO job_runs (
+                        run_id, job_type, trigger_type, status, started_at
+                    ) VALUES (?, ?, ?, 'running', ?)
                     """,
-                    (started_at, run_id, request_id),
+                    (run_id, job_type, trigger_type, started_at),
                 )
-    finally:
-        connection.close()
-    try:
+                if request_id:
+                    connection.execute(
+                        """
+                        UPDATE job_requests
+                        SET status = 'running', started_at = ?, run_id = ?
+                        WHERE request_id = ?
+                        """,
+                        (started_at, run_id, request_id),
+                    )
+            run_created = True
+        finally:
+            connection.close()
         if job_type == "metadata_sync":
             summary = run_metadata_sync(
                 database_path,
@@ -478,16 +503,22 @@ def _execute_job(
         failure_summary = (
             exc.summary if isinstance(exc, MetadataSyncError) else None
         )
-        _finish_job(
-            database_path,
-            run_id=run_id,
-            request_id=request_id,
-            status="failed",
-            summary=failure_summary,
-            error=str(exc),
-        )
+        if run_created:
+            _finish_job(
+                database_path,
+                run_id=run_id,
+                request_id=request_id,
+                status="failed",
+                summary=failure_summary,
+                error=str(exc),
+            )
+        elif request_id:
+            _reset_claim(database_path, request_id)
         raise
     finally:
+        heartbeat_stop.set()
+        if heartbeat_started:
+            heartbeat_thread.join()
         _release_lock(database_path, owner)
 
 
@@ -495,10 +526,7 @@ def _next_due_job(
     database_path: Path,
     config_path: Path,
 ) -> str | None:
-    settings = get_system_settings(
-        database_path,
-        config_path,
-    )["settings"]
+    settings = get_runtime_settings(database_path)
     try:
         local_now = datetime.now(ZoneInfo(settings["timezone"]))
     except ZoneInfoNotFoundError as exc:
@@ -703,6 +731,33 @@ def _acquire_lock(database_path: Path, owner: str) -> bool:
         return True
     finally:
         connection.close()
+
+
+def _refresh_lock(database_path: Path, owner: str) -> bool:
+    connection = sqlite3.connect(database_path, timeout=5)
+    try:
+        with connection:
+            cursor = connection.execute(
+                "UPDATE scheduler_lock SET heartbeat_at = ? "
+                "WHERE lock_id = 1 AND owner = ?",
+                (_now(), owner),
+            )
+        return cursor.rowcount == 1
+    finally:
+        connection.close()
+
+
+def _maintain_lock(
+    database_path: Path, owner: str, stop: threading.Event
+) -> None:
+    while not stop.wait(LOCK_HEARTBEAT_SECONDS):
+        try:
+            if not _refresh_lock(database_path, owner):
+                print("worker lost scheduler lock ownership", file=sys.stderr, flush=True)
+                return
+        except sqlite3.Error as exc:
+            # A transient busy database must not stop future heartbeats.
+            print(f"worker lock heartbeat error: {exc}", file=sys.stderr, flush=True)
 
 
 def _release_lock(database_path: Path, owner: str) -> None:

@@ -1,0 +1,150 @@
+﻿venue,year,record_type,is_in_scope,count
+AAAI,2020,research,1,1736
+AAAI,2020,student_abstract,1,128
+AAAI,2021,demo,1,1
+AAAI,2021,research,1,1863
+AAAI,2021,student_abstract,1,96
+AAAI,2022,research,1,1512
+AAAI,2022,student_abstract,1,111
+AAAI,2023,new_faculty,1,1
+AAAI,2023,research,0,14
+AAAI,2023,research,1,1896
+AAAI,2023,student_abstract,1,123
+AAAI,2024,journal_presentation,1,25
+AAAI,2024,research,0,2
+AAAI,2024,research,1,2718
+AAAI,2024,student_abstract,1,123
+AAAI,2025,journal_presentation,1,1
+AAAI,2025,research,0,23
+AAAI,2025,research,1,3397
+AAAI,2025,student_abstract,1,87
+AAAI,2026,demo,1,71
+AAAI,2026,doctoral_abstract,1,40
+AAAI,2026,emerging_trend,1,10
+AAAI,2026,journal_presentation,1,58
+AAAI,2026,new_faculty,1,29
+AAAI,2026,research,1,4417
+AAAI,2026,senior_presentation,1,19
+AAAI,2026,student_abstract,1,132
+AAAI,2026,undergraduate_abstract,1,22
+ASPLOS,2020,research,1,88
+ASPLOS,2021,research,1,75
+ASPLOS,2022,research,1,80
+ASPLOS,2023,keynote,0,2
+ASPLOS,2023,research,1,151
+ASPLOS,2024,research,1,198
+ASPLOS,2025,research,1,179
+ASPLOS,2026,keynote,0,3
+ASPLOS,2026,research,1,161
+CCS,2020,research,0,11
+CCS,2020,research,1,137
+CCS,2021,research,1,225
+CCS,2022,research,0,11
+CCS,2022,research,1,276
+CCS,2023,research,0,13
+CCS,2023,research,1,279
+CCS,2024,doctoral_abstract,0,1
+CCS,2024,research,0,16
+CCS,2024,research,1,401
+CCS,2025,research,0,19
+CCS,2025,research,1,376
+CCS,2026,research,1,486
+EAAI,2026,research,1,48
+HPCA,2020,research,1,54
+HPCA,2021,research,1,69
+HPCA,2022,research,1,85
+HPCA,2023,research,1,94
+HPCA,2024,research,1,81
+HPCA,2025,research,1,121
+HPCA,2026,research,1,122
+IAAI,2026,research,1,74
+ICLR,2020,research,1,687
+ICLR,2021,research,1,860
+ICLR,2022,research,1,1094
+ICLR,2023,research,0,219
+ICLR,2023,research,1,1573
+ICLR,2024,research,0,194
+ICLR,2024,research,1,2260
+ICLR,2025,research,1,3704
+ICLR,2026,research,1,5351
+ICML,2020,research,1,1085
+ICML,2021,research,1,1183
+ICML,2022,research,0,14
+ICML,2022,research,1,1234
+ICML,2023,research,1,1828
+ICML,2024,position,1,75
+ICML,2024,research,1,2535
+ICML,2025,position,1,73
+ICML,2025,research,0,11
+ICML,2025,research,1,3257
+ICML,2026,journal_presentation,1,74
+ICML,2026,position,1,213
+ICML,2026,research,1,6341
+ISCA,2020,research,1,82
+ISCA,2021,research,1,81
+ISCA,2022,research,1,73
+ISCA,2023,research,1,84
+ISCA,2024,research,1,87
+ISCA,2025,research,1,135
+ISCA,2026,research,1,172
+MICRO,2020,research,1,82
+MICRO,2021,research,1,94
+MICRO,2022,research,1,83
+MICRO,2023,research,1,101
+MICRO,2024,research,0,2
+MICRO,2024,research,1,113
+MICRO,2025,research,1,123
+MICRO,2026,research,1,223
+NDSS,2020,research,1,89
+NDSS,2021,research,1,87
+NDSS,2022,research,1,83
+NDSS,2023,research,1,94
+NDSS,2024,research,1,140
+NDSS,2025,research,1,211
+NDSS,2026,research,1,265
+NeurIPS,2020,demo,0,1
+NeurIPS,2020,research,0,19
+NeurIPS,2020,research,1,1898
+NeurIPS,2021,front_matter,0,1
+NeurIPS,2021,research,0,54
+NeurIPS,2021,research,1,2508
+NeurIPS,2022,research,0,15
+NeurIPS,2022,research,1,2834
+NeurIPS,2023,research,1,3540
+NeurIPS,2024,research,1,4494
+NeurIPS,2025,position,1,40
+NeurIPS,2025,research,1,5783
+NeurIPS,2026,journal_presentation,1,87
+NeurIPS,2026,position,1,137
+NeurIPS,2026,research,1,8873
+NeurIPS,2026,unclassified,1,6
+S&P,2020,research,0,50
+S&P,2020,research,1,104
+S&P,2021,research,0,58
+S&P,2021,research,1,114
+S&P,2022,research,0,36
+S&P,2022,research,1,148
+S&P,2023,research,0,36
+S&P,2023,research,1,200
+S&P,2024,research,0,36
+S&P,2024,research,1,261
+S&P,2025,research,0,51
+S&P,2025,research,1,255
+S&P,2026,research,0,44
+S&P,2026,research,1,254
+USENIX Security,2020,research,0,63
+USENIX Security,2020,research,1,159
+USENIX Security,2021,research,0,48
+USENIX Security,2021,research,1,247
+USENIX Security,2022,research,0,55
+USENIX Security,2022,research,1,256
+USENIX Security,2023,research,0,42
+USENIX Security,2023,research,1,422
+USENIX Security,2024,research,0,63
+USENIX Security,2024,research,1,418
+USENIX Security,2025,research,0,48
+USENIX Security,2025,research,1,439
+USENIX Security,2026,award_discussion,0,1
+USENIX Security,2026,invited_talk,0,15
+USENIX Security,2026,research,0,26
+USENIX Security,2026,research,1,362

@@ -14,7 +14,17 @@ keyword and author search modes plus an exact year and one or more publication
 source filters. Keyword search covers titles and abstracts. Author search
 treats the input as one name: a base name such as `Tong Sun` includes DBLP's
 numbered identities, while `Tong Sun 0006` keeps that disambiguation suffix in
-the match. There is no account or login system.
+the match. Deployments can enable the existing single-user login.
+
+The library admits main-conference research and formal Position papers only.
+Invited talks, keynotes, student abstracts, journal appearances, demo descriptions,
+ancillary programs, and unselected co-located conferences are excluded before
+insertion. Removed legacy items are archived outside the business database;
+an identifier-only exclusion registry prevents their reintroduction.
+The interface provides keyword/author, conference, and year controls. Oral and
+poster presentation formats do not exclude an otherwise eligible paper.
+Old IDs of merged real papers continue to resolve after reviewed deduplication.
+See [SSH research access and catalog rules](docs/agent-access-2026-12-01.md).
 
 The home page shows a different in-scope paper with an abstract on every
 refresh. The header reports the exact `已有摘要 / 总论文数` count. Open
@@ -803,7 +813,59 @@ curl http://127.0.0.1:8000/api/health
 
 Then open <http://127.0.0.1:8000> from Windows. Override the host port with
 `OPENPAPER_PORT=8080 docker compose up -d`. The binding intentionally remains
-on `127.0.0.1`; change it only if access from other machines is desired.
+on `127.0.0.1` unless `OPENPAPER_BIND_ADDRESS` is explicitly changed.
+
+### Share through a Windows mobile hotspot
+
+To allow only devices connected to this Windows machine's mobile hotspot,
+use a separate Docker backend port in the ignored `.env` file:
+
+```dotenv
+OPENPAPER_BIND_ADDRESS=0.0.0.0
+OPENPAPER_PORT=18000
+```
+
+Windows WSL2/Docker Desktop does not reliably expose a custom Windows adapter
+address directly from the Docker port mapping. Add a Windows portproxy that
+forwards to the local Docker service. The proxy listens on all host addresses,
+while the firewall rule below is the only inbound allow rule for this port and
+limits access to the hotspot address and subnet.
+Clients connected to the hotspot then open
+`http://192.168.137.1:8000`. On this setup the hotspot adapter uses
+`192.168.137.0/24`. Because OpenPaper has no login, run
+the following in an elevated PowerShell to allow only that hotspot subnet:
+
+```powershell
+netsh interface portproxy add v4tov4 `
+  listenaddress=0.0.0.0 `
+  listenport=8000 `
+  connectaddress=127.0.0.1 `
+  connectport=18000
+
+New-NetFirewallRule `
+  -DisplayName "OpenPaper Hotspot TCP 8000" `
+  -Direction Inbound `
+  -Action Allow `
+  -Protocol TCP `
+  -LocalPort 8000 `
+  -LocalAddress "192.168.137.1" `
+  -RemoteAddress "192.168.137.0/24" `
+  -Profile Any
+```
+
+Clients can verify the proxy with `Test-NetConnection 192.168.137.1 -Port 8000`.
+The Docker service itself remains available on the host at
+`http://127.0.0.1:18000`; port 8000 is reserved for the hotspot proxy because
+Docker Desktop already uses the original localhost port forwarding path.
+To return to local-only access, remove the proxy and firewall rule in an
+elevated PowerShell:
+
+```powershell
+netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=8000
+Remove-NetFirewallRule -DisplayName "OpenPaper Hotspot TCP 8000"
+```
+
+Do not forward this port from the router or expose it to the Internet.
 
 If Docker Hub is unreachable on the current network, the base image registry
 is configurable without editing the Dockerfile:

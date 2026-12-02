@@ -1,0 +1,207 @@
+{
+  "date": "2026-12-01",
+  "status": "deployed and verified",
+  "manifest_sha256": "d41ba011b8c0b89ae76910a02a7f9810800aed4564b96d96a0a11923f4967d06",
+  "tests": {
+    "local_python_3_10": 183,
+    "production_python_3_12": 183,
+    "frontend": "TypeScript and Vite build passed"
+  },
+  "replay": {
+    "before": 93561,
+    "after": 93561,
+    "dblp": [
+      {
+        "year": 2020,
+        "records": 6473,
+        "inserted": 0,
+        "reconciled": 0
+      },
+      {
+        "year": 2021,
+        "records": 7664,
+        "inserted": 0,
+        "reconciled": 0
+      },
+      {
+        "year": 2022,
+        "records": 8000,
+        "inserted": 0,
+        "reconciled": 0
+      },
+      {
+        "year": 2023,
+        "records": 10712,
+        "inserted": 0,
+        "reconciled": 0
+      },
+      {
+        "year": 2024,
+        "records": 14243,
+        "inserted": 0,
+        "reconciled": 0
+      },
+      {
+        "year": 2025,
+        "records": 18333,
+        "inserted": 0,
+        "reconciled": 0
+      },
+      {
+        "year": 2026,
+        "records": 11671,
+        "inserted": 0,
+        "reconciled": 0
+      }
+    ],
+    "classification_changes": [],
+    "resurrected": [],
+    "favorites": 18,
+    "default_search": 90878,
+    "asplos_2026_catalog": 161,
+    "asplos_2026_presentations": 168
+  },
+  "official_replay": [
+    {
+      "venue": "NeurIPS",
+      "source": "neurips_proceedings",
+      "fetched": 9126,
+      "inserted": 0,
+      "updated": 9126,
+      "matched_published": 0,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "ICML",
+      "source": "pmlr",
+      "fetched": 6628,
+      "inserted": 0,
+      "updated": 6628,
+      "matched_published": 0,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "ICLR",
+      "source": "iclr_proceedings",
+      "fetched": 5351,
+      "inserted": 0,
+      "updated": 0,
+      "matched_published": 5351,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "AAAI",
+      "source": "aaai_ojs",
+      "fetched": 4920,
+      "inserted": 0,
+      "updated": 0,
+      "matched_published": 4920,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "S&P",
+      "source": "ieee_sp_prepublication",
+      "fetched": 254,
+      "inserted": 0,
+      "updated": 0,
+      "matched_published": 254,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "CCS",
+      "source": "ccs_prepublication",
+      "fetched": 486,
+      "inserted": 0,
+      "updated": 486,
+      "matched_published": 0,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "USENIX Security",
+      "source": "usenix_prepublication",
+      "fetched": 378,
+      "inserted": 0,
+      "updated": 16,
+      "matched_published": 362,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "NDSS",
+      "source": "ndss_prepublication",
+      "fetched": 265,
+      "inserted": 0,
+      "updated": 0,
+      "matched_published": 265,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "ISCA",
+      "source": "isca_program",
+      "fetched": 172,
+      "inserted": 0,
+      "updated": 0,
+      "matched_published": 172,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "MICRO",
+      "source": "micro_program",
+      "fetched": 223,
+      "inserted": 0,
+      "updated": 223,
+      "matched_published": 0,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "HPCA",
+      "source": "hpca_program",
+      "fetched": 119,
+      "inserted": 0,
+      "updated": 0,
+      "matched_published": 119,
+      "review": 0,
+      "errors": []
+    },
+    {
+      "venue": "ASPLOS",
+      "source": "asplos_program",
+      "fetched": 168,
+      "inserted": 0,
+      "updated": 9,
+      "matched_published": 159,
+      "review": 0,
+      "errors": []
+    }
+  ],
+  "backup_directory": "/home/ubuntu/OpenPaper-maintenance/20261201-catalog-repair",
+  "runtime_image": "sha256:8fe799fa2cbce67b207038b5416fb7647088aeeed62927ee7d0c52df4113c447",
+  "deployed_at": "2026-12-01T15:05:24+00:00",
+  "production": {
+    "before_records": 93623,
+    "after_records": 93561,
+    "merge_counts": {
+      "merged": 62
+    },
+    "favorites": 18,
+    "default_papers": 90878,
+    "default_with_abstract": 90697,
+    "aliases_checked_over_http": 62,
+    "login_protection": "passed",
+    "gateway_health_http": 200,
+    "web_health": "healthy",
+    "worker": "running",
+    "frontend_asset": "/assets/index-DYlkhWtB.js",
+    "micro_2026_missing_abstracts": 160,
+    "validation": "SQLite, foreign keys, child links, favorites, and external-content FTS passed"
+  }
+}

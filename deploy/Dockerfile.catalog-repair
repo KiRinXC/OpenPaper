@@ -1,0 +1,6 @@
+# Build from the preserved runtime; no dependency changes during catalog repair.
+ARG OPENPAPER_BASE_IMAGE=openpaper:maintenance-20261201
+FROM ${OPENPAPER_BASE_IMAGE}
+COPY --chown=openpaper:openpaper openpaper/ /app/openpaper/
+COPY --chown=openpaper:openpaper config/ /app/config/
+COPY --chown=openpaper:openpaper frontend/dist/ /app/frontend/dist/

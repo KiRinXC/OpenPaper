@@ -13,7 +13,14 @@ from openpaper.affiliations import (
     normalize_person_name,
 )
 from openpaper.activity import ensure_activity_schema
-from openpaper.favorites import set_favorite
+from openpaper.favorites import (
+    create_favorite_folder,
+    delete_favorite_folder,
+    ensure_favorite_schema,
+    get_favorite_folders,
+    rename_favorite_folder,
+    set_favorite,
+)
 from openpaper.publications import _rekey_paper
 from openpaper.search import (
     SearchError,
@@ -1255,6 +1262,51 @@ def test_daily_update_digest_reports_partial_metadata_result(
     assert metadata["message"] == "未发现新论文，部分来源同步失败"
 
 
+def test_daily_update_digest_mentions_blocked_metadata_sources(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    config = Path("config/venues.json")
+    get_system_settings(database, config)
+    now = datetime(2026, 7, 27, 2, 0, tzinfo=timezone.utc)
+    connection = sqlite3.connect(database)
+    connection.execute(
+        """
+        INSERT INTO job_runs (
+            run_id, job_type, trigger_type, status, started_at,
+            completed_at, summary_json
+        ) VALUES (
+            'metadata-blocked', 'metadata_sync', 'scheduled', 'completed',
+            '2026-07-27T00:00:00+00:00',
+            '2026-07-27T00:10:00+00:00', ?
+        )
+        """,
+        (
+            json.dumps(
+                {
+                    "new_papers": 0,
+                    "warnings": [
+                        {"source": "ccs_prepublication"},
+                        {"source": "isca_program"},
+                    ],
+                }
+            ),
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    digest = get_daily_update_digest(database, config, now=now)
+    metadata = {
+        item["job_type"]: item for item in digest["items"]
+    }["metadata_sync"]
+
+    assert metadata["state"] == "none"
+    assert "2" in metadata["message"]
+    assert "来源" in metadata["message"]
+
+
 def test_search_index_update_trigger(tmp_path: Path) -> None:
     database = tmp_path / "papers.sqlite3"
     _create_database(database)
@@ -1303,7 +1355,12 @@ def test_favorites_persist_and_survive_dblp_rekey(tmp_path: Path) -> None:
     listed = get_favorite_papers(database)
     detail = get_paper(database, "conf/ccs/Rekeyed26")
 
-    assert saved == {"paper_id": "op_recent_ccs", "is_favorite": True}
+    assert saved == {
+        "paper_id": "op_recent_ccs",
+        "is_favorite": True,
+        "favorite_folder_id": "default",
+        "favorite_folder_name": "默认收藏夹",
+    }
     assert repeated == saved
     assert listed["total"] == 1
     assert listed["items"][0]["dblp_key"] == "conf/ccs/Rekeyed26"
@@ -1312,8 +1369,121 @@ def test_favorites_persist_and_survive_dblp_rekey(tmp_path: Path) -> None:
     assert detail["is_favorite"] is True
 
     removed = set_favorite(database, "op_recent_ccs", favorite=False)
-    assert removed == {"paper_id": "op_recent_ccs", "is_favorite": False}
+    assert removed == {
+        "paper_id": "op_recent_ccs",
+        "is_favorite": False,
+        "favorite_folder_id": None,
+        "favorite_folder_name": None,
+    }
     assert get_favorite_papers(database)["items"] == []
+
+
+def test_legacy_favorites_migrate_into_default_folder(tmp_path: Path) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    paper_id = "op_legacy_favorite"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "ALTER TABLE papers ADD COLUMN paper_id TEXT"
+    )
+    connection.execute(
+        "UPDATE papers SET paper_id = ? WHERE dblp_key = 'conf/ccs/Example24'",
+        (paper_id,),
+    )
+    connection.execute(
+        """
+        CREATE TABLE favorites (
+            paper_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        "INSERT INTO favorites (paper_id, created_at) VALUES (?, ?)",
+        (paper_id, "2026-09-09T00:00:00+00:00"),
+    )
+    connection.commit()
+    connection.close()
+
+    connection = sqlite3.connect(database)
+    ensure_favorite_schema(connection)
+    connection.close()
+
+    folders = get_favorite_folders(database)
+    assert folders[0]["folder_id"] == "default"
+    assert folders[0]["is_default"] is True
+    assert folders[0]["paper_count"] == 1
+    favorite = get_favorite_papers(database)
+    assert favorite["items"][0]["paper_id"] == paper_id
+    assert favorite["items"][0]["favorite_folder_id"] == "default"
+
+
+def test_favorite_folder_lifecycle_moves_items_back_to_default(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    folder = create_favorite_folder(database, "重点阅读")
+    connection = sqlite3.connect(database)
+    paper_id = connection.execute(
+        "SELECT paper_id FROM papers WHERE dblp_key = 'conf/ccs/Example24'"
+    ).fetchone()[0]
+    connection.commit()
+    connection.close()
+
+    saved = set_favorite(database, paper_id, favorite=True, folder_id=folder["folder_id"])
+    assert saved["favorite_folder_id"] == folder["folder_id"]
+    assert get_favorite_papers(database, folder_id=folder["folder_id"])["total"] == 1
+
+    renamed = rename_favorite_folder(database, folder["folder_id"], "稍后精读")
+    assert renamed["name"] == "稍后精读"
+    deleted = delete_favorite_folder(database, folder["folder_id"])
+    assert deleted["moved_to_folder_id"] == "default"
+    assert get_favorite_papers(database)["items"][0]["favorite_folder_id"] == "default"
+
+
+def test_favorites_api_supports_folder_selection_and_management(
+    tmp_path: Path,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    ensure_search_schema(database)
+    client = TestClient(
+        create_app(
+            database_path=database,
+            frontend_path=tmp_path / "frontend",
+        )
+    )
+    paper = client.get("/api/papers/conf/ccs/Example24").json()
+    paper_id = paper["paper_id"]
+
+    initial = client.get("/api/favorite-folders")
+    created = client.post("/api/favorite-folders", json={"name": "待读"})
+    folder_id = created.json()["folder_id"]
+    saved = client.put(
+        f"/api/favorites/{paper_id}",
+        json={"folder_id": folder_id},
+    )
+    listed = client.get("/api/favorites", params={"folder_id": folder_id})
+    renamed = client.patch(
+        f"/api/favorite-folders/{folder_id}",
+        json={"name": "待读清单"},
+    )
+    deleted = client.delete(f"/api/favorite-folders/{folder_id}")
+    fallback = client.get("/api/favorites", params={"folder_id": "default"})
+
+    assert initial.status_code == 200
+    assert initial.json()[0]["is_default"] is True
+    assert created.status_code == 201
+    assert saved.json()["favorite_folder_id"] == folder_id
+    assert listed.json()["total"] == 1
+    assert listed.json()["items"][0]["favorite_folder_name"] == "待读"
+    assert renamed.json()["name"] == "待读清单"
+    assert deleted.json()["moved_count"] == 1
+    assert fallback.json()["total"] == 1
 
 
 def test_favorites_api_is_idempotent_and_validates_requests(
@@ -1355,7 +1525,12 @@ def test_favorites_api_is_idempotent_and_validates_requests(
     assert paper["is_favorite"] is False
     assert first.status_code == 200
     assert repeated.json() == first.json()
-    assert first.json() == {"paper_id": paper_id, "is_favorite": True}
+    assert first.json() == {
+        "paper_id": paper_id,
+        "is_favorite": True,
+        "favorite_folder_id": "default",
+        "favorite_folder_name": "默认收藏夹",
+    }
     assert listed.status_code == 200
     assert listed.json()["items"][0]["is_favorite"] is True
     assert searched.json()["items"][0]["is_favorite"] is True
@@ -1365,8 +1540,58 @@ def test_favorites_api_is_idempotent_and_validates_requests(
     assert missing.status_code == 404
     assert bad_page.status_code == 400
     assert bad_size.status_code == 400
-    assert removed.json() == {"paper_id": paper_id, "is_favorite": False}
+    assert removed.json() == {
+        "paper_id": paper_id,
+        "is_favorite": False,
+        "favorite_folder_id": None,
+        "favorite_folder_name": None,
+    }
     assert removed_again.json() == removed.json()
+
+
+def test_health_reports_missing_database_without_creating_empty_file(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    client = TestClient(create_app(database_path=database, frontend_path=tmp_path / "frontend"))
+    assert client.get("/api/health").status_code == 200
+    database.rename(tmp_path / "saved.sqlite3")
+
+    response = client.get("/api/health")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+    assert not database.exists()
+
+
+def test_health_reports_missing_core_table(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    client = TestClient(create_app(database_path=database, frontend_path=tmp_path / "frontend"))
+    connection = sqlite3.connect(database)
+    connection.execute("DROP TABLE system_settings")
+    connection.close()
+    assert client.get("/api/health").status_code == 503
+
+
+def test_settings_get_endpoints_work_during_another_writer(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    database = tmp_path / "papers.sqlite3"
+    _create_database(database)
+    client = TestClient(create_app(database_path=database, frontend_path=tmp_path / "frontend"))
+    connection = sqlite3.connect(database, timeout=1)
+    schema_version = connection.execute("PRAGMA schema_version").fetchone()[0]
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        for endpoint in ("/api/settings", "/api/daily-update", "/api/health"):
+            assert client.get(endpoint).status_code == 200
+        assert connection.execute("PRAGMA schema_version").fetchone()[0] == schema_version
+    finally:
+        connection.rollback()
+        connection.close()
 
 
 def test_local_web_api(tmp_path: Path) -> None:

@@ -6,7 +6,10 @@ from unittest.mock import patch
 
 from openpaper.dblp import upsert_authors, upsert_sqlite
 from openpaper.publications import (
+    PublicationSourceBlockedError,
+    PublicationSourceTransportError,
     fetch_neurips_schedule_records,
+    fetch_simple_page_records,
     ingest_prepublication_records,
     parse_aaai_issue_links,
     parse_architecture_program,
@@ -21,7 +24,7 @@ from openpaper.publications import (
     parse_researchr_main_track,
     parse_usenix_accepted_papers,
 )
-from openpaper.venues import load_venue_config
+from openpaper.venues import PrepublicationSource, load_venue_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -188,6 +191,129 @@ def test_ccs_html_parser_maps_title_authors_and_affiliations() -> None:
     ]
 
 
+@patch("openpaper.publications._request_text")
+@patch("openpaper.publications._request_text_via_reader")
+def test_blocked_prepublication_page_is_marked_as_blocked(
+    reader,
+    request_text,
+) -> None:
+    request_text.side_effect = PublicationSourceBlockedError(
+        "source returned an anti-bot challenge"
+    )
+    reader.return_value = None
+    source = PrepublicationSource(
+        source_id="ccs_prepublication",
+        adapter="ccs_accepted_papers_html",
+        url_templates=("https://example.test/ccs/{year}",),
+        start_year=2026,
+    )
+
+    records, errors = fetch_simple_page_records(
+        source,
+        year=2026,
+        parser=parse_ccs_accepted_papers_html,
+    )
+
+    assert records == []
+    assert errors == [
+        {
+            "url": "https://example.test/ccs/2026",
+            "error": "source returned an anti-bot challenge",
+            "kind": "blocked",
+        }
+    ]
+
+
+@patch("openpaper.publications._request_text")
+@patch("openpaper.publications._request_text_via_reader")
+def test_blocked_page_uses_official_html_reader_fallback(
+    reader,
+    request_text,
+) -> None:
+    request_text.side_effect = PublicationSourceBlockedError(
+        "source returned an anti-bot challenge"
+    )
+    reader.return_value = CCS_HTML
+    source = PrepublicationSource(
+        source_id="ccs_prepublication",
+        adapter="ccs_accepted_papers_html",
+        url_templates=("https://example.test/ccs/{year}",),
+        start_year=2026,
+    )
+
+    records, errors = fetch_simple_page_records(
+        source,
+        year=2026,
+        parser=parse_ccs_accepted_papers_html,
+    )
+
+    assert records[0]["title"] == "Secure Table Example"
+    assert errors == []
+    reader.assert_called_once_with("https://example.test/ccs/2026")
+
+
+@patch("openpaper.publications._request_text")
+@patch("openpaper.publications._request_text_via_reader")
+def test_micro_page_from_previous_year_is_rejected(
+    reader,
+    request_text,
+) -> None:
+    request_text.return_value = """
+    <html><head><title>MICRO 2025: Main Program</title></head>
+    <body><div class="paper"><div class="paper-title">Old Paper</div>
+    <div class="paper-authors">Alice (Example University)</div></div></body></html>
+    """
+    source = PrepublicationSource(
+        source_id="micro_program",
+        adapter="architecture_program",
+        url_templates=("https://example.test/micro{micro_number}/program/",),
+        start_year=2026,
+    )
+
+    records, errors = fetch_simple_page_records(
+        source,
+        year=2026,
+        parser=parse_architecture_program,
+    )
+
+    assert records == []
+    assert errors == [
+        {
+            "url": "https://example.test/micro59/program/",
+            "error": "MICRO page declares year 2025, expected 2026",
+            "kind": "not_available",
+        }
+    ]
+    reader.assert_not_called()
+
+
+@patch("openpaper.publications._request_text")
+@patch("openpaper.publications._request_text_via_reader")
+def test_transport_failure_uses_official_html_reader_fallback(
+    reader,
+    request_text,
+) -> None:
+    request_text.side_effect = PublicationSourceTransportError(
+        "source connection closed"
+    )
+    reader.return_value = CCS_HTML
+    source = PrepublicationSource(
+        source_id="sp_prepublication",
+        adapter="ieee_sp_accepted_papers",
+        url_templates=("https://example.test/sp/{year}",),
+        start_year=2026,
+    )
+
+    records, errors = fetch_simple_page_records(
+        source,
+        year=2026,
+        parser=parse_ccs_accepted_papers_html,
+    )
+
+    assert records[0]["title"] == "Secure Table Example"
+    assert errors == []
+
+
 def test_icml_schedule_parser_merges_abstract_json() -> None:
     records = parse_icml_schedule(
         ICML_SCHEDULE_HTML,
@@ -342,6 +468,7 @@ def test_provisional_paper_is_reconciled_when_dblp_arrives(
         "usenix_prepublication",
     )
     assert external_sources == [
+        ("canonical_url", "usenix.org/conference/usenixsecurity26/presentation/example"),
         ("dblp", "conf/uss/Example26"),
         (
             "usenix_prepublication",
@@ -457,7 +584,7 @@ def test_proceedings_index_only_accepts_paper_abstract_links() -> None:
     ]
 
 
-def test_aaai_ojs_filters_technical_tracks_and_parses_articles() -> None:
+def test_aaai_ojs_discovers_tracks_and_parses_articles() -> None:
     links = parse_aaai_issue_links(
         """
         <a class="title" href="/AAAI/issue/view/1">
@@ -476,7 +603,9 @@ def test_aaai_ojs_filters_technical_tracks_and_parses_articles() -> None:
     assert links == {
         "https://ojs.aaai.org/AAAI/issue/view/1": (
             "AAAI-26 Technical Tracks 1"
-        )
+        ),
+        "https://ojs.aaai.org/AAAI/issue/view/2": "IAAI-26 Deployed Papers",
+        "https://ojs.aaai.org/AAAI/issue/view/3": "AAAI-26 Student Abstracts",
     }
 
     records = parse_ojs_issue(
@@ -604,6 +733,8 @@ def test_researchr_parser_excludes_non_main_tracks() -> None:
           <div class="performers">
             <a class="navigate">Alice</a>
             <span class="prog-aff">Example University</span>
+            <a class="navigate">Bob</a>
+            <span class="prog-aff">Another University</span>
           </div>
         </td>
       </tr>
@@ -625,5 +756,6 @@ def test_researchr_parser_excludes_non_main_tracks() -> None:
     assert len(records) == 1
     assert records[0]["source_id"] == "main-paper"
     assert records[0]["authors"] == [
-        {"name": "Alice", "affiliations": ["Example University"]}
+        {"name": "Alice", "affiliations": ["Example University"]},
+        {"name": "Bob", "affiliations": ["Another University"]},
     ]
